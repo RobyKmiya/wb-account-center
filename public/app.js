@@ -1,0 +1,624 @@
+/* WorkBuddy Account Center — 前端逻辑（无框架） */
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+
+const LABELS = {
+  queued: '排队中',
+  running: '进行中',
+  success: '已签到',
+  already: '今日已领',
+  unconfirmed: '待确认',
+  failed: '失败',
+  skipped: '已跳过',
+};
+
+const state = {
+  status: null,
+  settings: null,
+  accounts: [],
+  job: null,
+  history: null,
+  fileLogs: [],
+  tab: 'overview',
+};
+
+let pollTimer = null;
+let toastTimer = null;
+let lastJobRunning = false;
+let lastAccountsJson = '';
+let cleared = { jobId: null, index: 0 };
+
+/* ---------------- 工具 ---------------- */
+
+const esc = (s) =>
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function hue(str) {
+  let h = 0;
+  for (const c of String(str)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+
+function fmtDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function badgeClass(s) {
+  if (s === 'success' || s === 'already') return 'ok';
+  if (s === 'failed') return 'bad';
+  if (s === 'running' || s === 'unconfirmed') return 'warn';
+  return 'muted';
+}
+
+async function api(path, body) {
+  const r = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || data.ok === false) throw new Error(data.error || `请求失败 (${r.status})`);
+  return data;
+}
+
+function toast(msg, type = '') {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.className = `toast show ${type}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.className = `toast ${type}`;
+  }, 3600);
+}
+
+function confirmBox({ title, text, okText = '确定', danger = false }) {
+  return new Promise((resolve) => {
+    const root = $('#modalRoot');
+    root.innerHTML = `<div class="modal-mask"><div class="modal">
+      <h3>${esc(title)}</h3><p>${esc(text)}</p>
+      <div class="modal-actions">
+        <button class="btn ghost" data-x="0">取消</button>
+        <button class="btn ${danger ? 'danger' : 'primary'}" data-x="1">${esc(okText)}</button>
+      </div></div></div>`;
+    const close = (v) => {
+      root.innerHTML = '';
+      resolve(v);
+    };
+    root.querySelector('[data-x="0"]').onclick = () => close(false);
+    root.querySelector('[data-x="1"]').onclick = () => close(true);
+    root.querySelector('.modal-mask').onclick = (e) => {
+      if (e.target.classList.contains('modal-mask')) close(false);
+    };
+  });
+}
+
+function promptBox({ title, text, placeholder = '', value = '' }) {
+  return new Promise((resolve) => {
+    const root = $('#modalRoot');
+    root.innerHTML = `<div class="modal-mask"><div class="modal">
+      <h3>${esc(title)}</h3><p>${esc(text)}</p>
+      <input class="input" id="mpInput" maxlength="30" placeholder="${esc(placeholder)}" value="${esc(value)}">
+      <div class="modal-actions">
+        <button class="btn ghost" data-x="0">取消</button>
+        <button class="btn primary" data-x="1">确定</button>
+      </div></div></div>`;
+    const input = root.querySelector('#mpInput');
+    input.focus();
+    const close = (v) => {
+      root.innerHTML = '';
+      resolve(v);
+    };
+    root.querySelector('[data-x="0"]').onclick = () => close(null);
+    root.querySelector('[data-x="1"]').onclick = () => close(input.value.trim() || null);
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter') close(input.value.trim() || null);
+      if (e.key === 'Escape') close(null);
+    };
+    root.querySelector('.modal-mask').onclick = (e) => {
+      if (e.target.classList.contains('modal-mask')) close(null);
+    };
+  });
+}
+
+/* ---------------- 渲染 ---------------- */
+
+function renderStatus() {
+  const s = state.status;
+  if (!s) return;
+  $('#sideDot').className = `dot ${s.running ? 'on' : 'off'}`;
+  $('#sideStatus').textContent = s.running ? '客户端运行中' : '客户端已退出';
+  $('#verText').textContent = `v${s.version}`;
+
+  const accounts = state.accounts.filter((a) => !a.isBackup);
+  const done = accounts.filter((a) => a.today && ['success', 'already'].includes(a.today.status)).length;
+  $('#statAccounts').textContent = accounts.length;
+  $('#statAccountsHint').textContent = state.accounts.some((a) => a.isBackup) ? '不含备份账号' : '本机快照';
+  $('#statDone').textContent = `${done}/${accounts.length}`;
+  $('#statDoneHint').textContent = done === accounts.length && accounts.length ? '今日全部完成' : '等待签到';
+  $('#statRunning').textContent = s.running ? '运行中' : '已退出';
+  $('#statPort').textContent = s.config?.debugPort ?? '—';
+
+  const btn = $('#launchBtn');
+  if (s.running) {
+    btn.textContent = '退出客户端';
+    btn.className = 'btn ghost';
+  } else {
+    btn.textContent = '启动客户端';
+    btn.className = 'btn primary';
+  }
+}
+
+function accountCard(a) {
+  const initial = (a.nickname || a.name).slice(0, 1).toUpperCase();
+  const today = a.today
+    ? `<span class="badge ${badgeClass(a.today.status)}">${LABELS[a.today.status] || a.today.status}</span>`
+    : `<span class="badge muted">今日未签</span>`;
+  return `<article class="account ${a.isBackup ? 'backup' : ''}" data-name="${esc(a.name)}">
+    <div class="acc-head">
+      <div class="avatar" style="--h:${hue(a.uid || a.name)}">${esc(initial)}</div>
+      <div class="acc-title">
+        <div class="acc-name">${esc(a.nickname || a.name)}${a.active ? '<span class="badge active">当前</span>' : ''}</div>
+        <div class="acc-sub">UID ${esc((a.uid || '').slice(0, 8) || '未知')}… · ${esc(a.sizeText)}</div>
+      </div>
+      ${today}
+    </div>
+    <div class="acc-meta">
+      <span class="pill ${a.hasSession ? 'ok' : 'warn'}">${a.hasSession ? '含登录态 ✓' : '缺少登录态'}</span>
+      <span>${esc(fmtDate(a.mtime))}</span>
+      ${a.isBackup ? '<span class="pill backup">备份</span>' : ''}
+    </div>
+    <div class="acc-actions">
+      <button class="btn sm" data-act="switch">切换</button>
+      <button class="btn sm ghost" data-act="checkin" ${a.isBackup ? 'disabled' : ''}>签到</button>
+      <button class="btn sm danger" data-act="delete">删除</button>
+    </div>
+  </article>`;
+}
+
+function emptyBox(text) {
+  return `<div class="empty">${esc(text)}</div>`;
+}
+
+function renderAccounts(force = false) {
+  const json = JSON.stringify(state.accounts);
+  if (!force && json === lastAccountsJson) return;
+  lastAccountsJson = json;
+
+  const normal = state.accounts.filter((a) => !a.isBackup);
+  const overview = $('#overviewAccounts');
+  overview.innerHTML = normal.length
+    ? normal.slice(0, 6).map(accountCard).join('')
+    : emptyBox('还没有账号快照。先退出 WorkBuddy，再点「捕获当前账号」。');
+
+  $('#allAccounts').innerHTML = state.accounts.length
+    ? state.accounts.map(accountCard).join('')
+    : emptyBox('暂无快照');
+  $('#accountCount').textContent = `共 ${state.accounts.length} 个快照`;
+}
+
+function renderJob() {
+  const job = state.job;
+  const existing = $('#jobDock');
+
+  if (!job || !job.running) {
+    if (existing) existing.remove();
+    if (lastJobRunning) {
+      lastJobRunning = false;
+      const results = job?.results || {};
+      const ok = Object.values(results).filter((v) => v === 'success' || v === 'already').length;
+      const total = Object.keys(results).length;
+      toast(total ? `签到任务完成：${ok}/${total} 成功` : '签到任务已结束', ok === total ? 'ok' : '');
+      refresh();
+    }
+    return;
+  }
+
+  lastJobRunning = true;
+  const dock = existing || document.createElement('div');
+  if (!existing) {
+    dock.id = 'jobDock';
+    dock.className = 'job-dock';
+    document.body.appendChild(dock);
+  }
+
+  const vals = Object.values(job.results || {});
+  const finished = vals.filter((v) => ['success', 'already', 'failed', 'unconfirmed'].includes(v)).length;
+  const pct = job.total ? Math.round((finished / job.total) * 100) : 0;
+  const logs = (job.logs || []).slice(-5);
+
+  dock.innerHTML = `<div class="job-head">
+      <div>
+        <div class="job-title">${job.mode === 'all' ? '正在签到全部账号' : '正在签到单个账号'}</div>
+        <div class="job-sub">${finished}/${job.total} 完成${job.current ? ` · 当前：${esc(job.current)}` : ''}</div>
+      </div>
+      <span class="badge running">运行中</span>
+    </div>
+    <div class="progress"><div class="bar" style="width:${pct}%"></div></div>
+    <div class="job-log">${logs.map((l) => `<div>${esc(l)}</div>`).join('') || '<div>准备中…</div>'}</div>`;
+}
+
+function visibleLogs() {
+  const logs = state.job?.logs || [];
+  if (cleared.jobId === state.job?.id) return logs.slice(cleared.index);
+  return logs;
+}
+
+function renderConsole() {
+  const el = $('#console');
+  if (!el) return;
+  const lines = [...visibleLogs()];
+  if (state.fileLogs.length) {
+    lines.push('', '—— 文件日志（今日） ——', ...state.fileLogs);
+  }
+  el.innerHTML = lines.length
+    ? lines
+        .map((l) => {
+          const cls = /✓|成功|已恢复/.test(l) ? 'ok' : /✗|失败|错误|异常/.test(l) ? 'err' : '';
+          return `<div class="${cls}">${esc(l)}</div>`;
+        })
+        .join('')
+    : '<div class="muted">暂无日志。执行签到后会在这里实时显示。</div>';
+  el.scrollTop = el.scrollHeight;
+}
+
+function renderTodayTable() {
+  const accounts = state.accounts.filter((a) => !a.isBackup);
+  const box = $('#todayTable');
+  if (!accounts.length) {
+    box.innerHTML = emptyBox('还没有可签到的账号');
+    return;
+  }
+  const rows = accounts
+    .map((a) => {
+      const t = a.today;
+      return `<tr>
+        <td><strong>${esc(a.nickname || a.name)}</strong><div class="muted small">UID ${esc((a.uid || '').slice(0, 8) || '—')}…</div></td>
+        <td><span class="badge ${t ? badgeClass(t.status) : 'muted'}">${t ? LABELS[t.status] || t.status : '未签到'}</span></td>
+        <td class="muted">${t ? esc(fmtDate(t.at)) : '—'}</td>
+        <td class="right"><button class="btn sm ghost" data-row-checkin="${esc(a.name)}">单独签到</button></td>
+      </tr>`;
+    })
+    .join('');
+  box.innerHTML = `<table class="tbl">
+    <thead><tr><th>账号</th><th>今日状态</th><th>最后执行</th><th class="right">操作</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+
+function renderHistory() {
+  const box = $('#historyList');
+  const hist = state.history?.history || [];
+  if (!hist.length) {
+    box.innerHTML = emptyBox('还没有签到记录');
+    return;
+  }
+  box.innerHTML = hist
+    .slice(0, 14)
+    .map((h) => {
+      const chips = Object.entries(h.accounts || {})
+        .map(
+          ([name, rec]) =>
+            `<span class="chip"><span class="badge ${badgeClass(rec.status)}">${LABELS[rec.status] || rec.status}</span>${esc(name)}</span>`
+        )
+        .join('');
+      return `<div class="history-row"><span class="history-date">${esc(h.date)}</span><div class="row-gap" style="flex-wrap:wrap">${chips}</div></div>`;
+    })
+    .join('');
+}
+
+function renderSettings() {
+  const s = state.settings;
+  if (!s) return;
+  const rows = [
+    ['版本', s.version],
+    ['Node', s.node],
+    ['平台', s.platform],
+    ['客户端路径', s.exe],
+    ['客户端存在', s.exeExists ? '是' : '否'],
+    ['账号目录', s.vaultDir],
+    ['服务地址', `${s.host}:${s.port}`],
+    ['调试端口', s.checkin?.debugPort],
+    ['签到后恢复', s.checkin?.restoreAfterRun ? '是' : '否'],
+  ];
+  $('#settingsTable').innerHTML = rows
+    .map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`)
+    .join('');
+
+  const node = s.nodeExe || 'node';
+  const script = `${s.appDir || ''}\\src\\cli-checkin.mjs`;
+  $('#schedCmd').textContent = `schtasks /Create /TN "WorkBuddy每日签到" /TR "\\"${node}\\" \\"${script}\\"" /SC DAILY /ST 09:00 /F`;
+}
+
+function renderAll(forceAccounts = false) {
+  renderStatus();
+  renderAccounts(forceAccounts);
+  renderJob();
+  renderTodayTable();
+  renderHistory();
+  renderConsole();
+  renderSettings();
+}
+
+/* ---------------- 数据刷新 ---------------- */
+
+async function refresh() {
+  try {
+    const [status, accounts, job, history] = await Promise.all([
+      api('/api/status'),
+      api('/api/accounts'),
+      api('/api/job'),
+      api('/api/history'),
+    ]);
+    state.status = status;
+    state.accounts = accounts;
+    state.job = job;
+    state.history = history;
+    renderAll();
+  } catch (e) {
+    $('#sideDot').className = 'dot off';
+    $('#sideStatus').textContent = '面板未响应';
+  }
+  schedule();
+}
+
+function schedule() {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(refresh, state.job?.running ? 1200 : 5000);
+}
+
+async function loadSettings() {
+  try {
+    state.settings = await api('/api/settings');
+    renderSettings();
+  } catch {
+    /* ignore */
+  }
+}
+
+/* ---------------- 操作 ---------------- */
+
+async function ensureQuit() {
+  if (!state.status?.running) return true;
+  const ok = await confirmBox({
+    title: '需要先退出客户端',
+    text: '这个操作要求 WorkBuddy 完全退出。现在退出吗？正在进行的对话会中断，属正常现象。',
+    okText: '退出客户端',
+    danger: true,
+  });
+  if (!ok) return false;
+  try {
+    await api('/api/app/quit', {});
+    toast('客户端已退出', 'ok');
+    await refresh();
+    return true;
+  } catch (e) {
+    toast(e.message, 'err');
+    return false;
+  }
+}
+
+async function captureFlow(presetName) {
+  const name = presetName || (await promptBox({
+    title: '捕获当前账号',
+    text: '当前登录的是哪个账号？给它起个名字（如：主号、工作号）。',
+    placeholder: '账号名',
+  }));
+  if (!name) return;
+  if (!(await ensureQuit())) return;
+  try {
+    const r = await api('/api/accounts/capture', { name });
+    toast(`已保存账号「${name}」`, 'ok');
+    state.accounts = [];
+    lastAccountsJson = '';
+    await refresh();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function switchFlow(name) {
+  if (!(await ensureQuit())) return;
+  try {
+    const r = await api('/api/accounts/switch', { name });
+    const nick = r.identity?.nickname || name;
+    toast(`已切换到「${nick}」`, 'ok');
+    await refresh();
+    const go = await confirmBox({
+      title: '切换完成',
+      text: `已切换到「${nick}」。现在启动 WorkBuddy 吗？`,
+      okText: '启动客户端',
+    });
+    if (go) {
+      await api('/api/app/launch', {});
+      toast('已发起启动，稍等几秒…', 'ok');
+      setTimeout(refresh, 2500);
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function deleteFlow(name) {
+  const ok = await confirmBox({
+    title: `删除「${name}」？`,
+    text: '快照删除后无法恢复。如果这是唯一一份登录态，对应账号需要重新登录。',
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api('/api/accounts/delete', { name });
+    toast('已删除', 'ok');
+    state.accounts = [];
+    lastAccountsJson = '';
+    await refresh();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function checkinAll() {
+  if (state.job?.running) return toast('已有任务在运行', 'err');
+  const accounts = state.accounts.filter((a) => !a.isBackup);
+  if (!accounts.length) return toast('没有可签到的账号', 'err');
+  const ok = await confirmBox({
+    title: '一键签到全部账号',
+    text: `将依次处理 ${accounts.length} 个账号：退出客户端 → 切换 → 带调试端口启动 → 签到。全程约 ${
+      accounts.length * 40
+    } 秒，期间客户端会反复重启，请勿手动操作。备份账号会自动跳过。`,
+    okText: '开始签到',
+  });
+  if (!ok) return;
+  try {
+    await api('/api/checkin/all', {});
+    toast('已开始签到任务', 'ok');
+    setTab('logs');
+    refresh();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function checkinOne(name) {
+  if (state.job?.running) return toast('已有任务在运行', 'err');
+  const ok = await confirmBox({
+    title: `单独签到「${name}」`,
+    text: '会先退出客户端并切换到这个账号，签到完成后客户端会停留在该账号。',
+    okText: '开始',
+  });
+  if (!ok) return;
+  try {
+    await api('/api/checkin/one', { name });
+    toast('已开始签到', 'ok');
+    setTab('logs');
+    refresh();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function toggleLaunch() {
+  if (state.status?.running) {
+    const ok = await confirmBox({
+      title: '退出 WorkBuddy？',
+      text: '正在进行的对话会中断，属正常现象。',
+      okText: '退出',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api('/api/app/quit', {});
+      toast('客户端已退出', 'ok');
+      refresh();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  } else {
+    try {
+      await api('/api/app/launch', {});
+      toast('已发起启动，稍等几秒…', 'ok');
+      setTimeout(refresh, 2500);
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  }
+}
+
+/* ---------------- 交互绑定 ---------------- */
+
+function setTab(tab) {
+  state.tab = tab;
+  $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  $$('.tab-page').forEach((p) => {
+    p.hidden = p.dataset.page !== tab;
+  });
+  const titles = {
+    overview: ['总览', '管理多账号登录态，一键切换与每日签到'],
+    accounts: ['账号', '捕获、切换与删除账号快照'],
+    checkin: ['签到', '查看今日状态与历史记录'],
+    logs: ['日志', '签到任务的实时输出'],
+    settings: ['设置', '运行配置与定时任务'],
+  };
+  const t = titles[tab] || titles.overview;
+  $('#pageTitle').textContent = t[0];
+  $('#pageSub').textContent = t[1];
+}
+
+function bind() {
+  $('#nav').addEventListener('click', (e) => {
+    const b = e.target.closest('.nav-item');
+    if (b) setTab(b.dataset.tab);
+  });
+
+  document.addEventListener('click', (e) => {
+    const goto = e.target.closest('[data-goto]');
+    if (goto) return setTab(goto.dataset.goto);
+
+    const act = e.target.closest('[data-act]');
+    if (act) {
+      const card = act.closest('.account');
+      const name = card?.dataset.name;
+      if (!name) return;
+      if (act.dataset.act === 'switch') return switchFlow(name);
+      if (act.dataset.act === 'checkin') return checkinOne(name);
+      if (act.dataset.act === 'delete') return deleteFlow(name);
+    }
+
+    const rowBtn = e.target.closest('[data-row-checkin]');
+    if (rowBtn) return checkinOne(rowBtn.dataset.rowCheckin);
+  });
+
+  $('#refreshBtn').onclick = async () => {
+    await refresh();
+    toast('已刷新', 'ok');
+  };
+  $('#launchBtn').onclick = toggleLaunch;
+  $('#checkinAllBtn').onclick = checkinAll;
+  $('#checkinAllBtn2').onclick = checkinAll;
+  $('#captureQuickBtn').onclick = () => captureFlow();
+  $('#captureBtn').onclick = () => {
+    const name = $('#captureName').value.trim();
+    if (!name) return toast('先给账号起个名字', 'err');
+    captureFlow(name);
+  };
+  $('#captureName').onkeydown = (e) => {
+    if (e.key === 'Enter') $('#captureBtn').click();
+  };
+
+  $('#logRefreshBtn').onclick = async () => {
+    try {
+      const r = await api('/api/logs?limit=200');
+      state.fileLogs = r.lines || [];
+      renderConsole();
+      toast('已加载今日文件日志', 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  };
+  $('#logClearBtn').onclick = () => {
+    cleared = { jobId: state.job?.id, index: (state.job?.logs || []).length };
+    state.fileLogs = [];
+    renderConsole();
+  };
+
+  $('#themeBtn').onclick = () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem('wbac-theme', next);
+  };
+}
+
+/* ---------------- 启动 ---------------- */
+
+(function init() {
+  const saved = localStorage.getItem('wbac-theme');
+  document.documentElement.dataset.theme =
+    saved || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+
+  bind();
+  loadSettings();
+  refresh();
+})();

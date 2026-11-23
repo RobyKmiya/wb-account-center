@@ -1,0 +1,17 @@
+{
+  "workbuddy": {
+    "exe": "D:\\Workbuddy\\WorkBuddy.exe",
+    "dataDir": "~/.workbuddy",
+    "vaultDir": "~/.workbuddy-accounts"
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 5301
+  },
+  "checkin": {
+    "debugPort": 9222,
+    "renderWaitMs": 10000,
+    "portWaitMs": 60000,
+    "restoreAfterRun": true
+  }
+}

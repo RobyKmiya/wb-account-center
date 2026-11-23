@@ -1,0 +1,211 @@
+# WorkBuddy Account Center
+
+> 本机运行的多账号管理面板：**一键切换 WorkBuddy 登录账号** + **一键批量每日签到**。
+
+不修改客户端、不读取登录凭据，所有数据只留在本机。
+
+![界面预览](docs/preview.png)
+
+---
+
+## ✨ 功能
+
+| 功能 | 说明 |
+| --- | --- |
+| 账号快照 | 完整保存登录态（含身份文件、Cookie、插件状态等 11 个路径） |
+| 一键切换 | 退出客户端 → 恢复快照 → 启动，切换后真正换号 |
+| 批量签到 | 自动遍历所有账号，逐个「切号 → 带调试端口启动 → 点击签到」 |
+| 备份保护 | 每次切换前自动完整备份为 `_prev`，误切可恢复 |
+| 今日状态 | 每个账号今日是否已签、最后执行时间 |
+| 历史记录 | 按天保留最近 60 天签到结果 |
+| 一键启停 | 面板内直接启动 / 退出客户端 |
+| 深浅主题 | 跟随系统，也可手动切换 |
+
+---
+
+## 🔍 原理
+
+### 1. 账号切换
+
+WorkBuddy 的「当前登录是谁」并不只存在 `app/session` 里，还分散在：
+
+```
+storage/skeleton/account-snapshot.json   ← 当前 uid / 昵称
+plugin-account-state/                    ← 插件与账号绑定状态
+keyblob / login-device-nonce             ← 设备密钥与登录随机数
+edge-sync-mapping-v4.db*                 ← 账号同步映射
+settings.json / app/users                ← 用户级配置
+app/session + local_storage              ← 网页会话与本地存储
+```
+
+只备份前两项会导致「切完又被旧身份拉回去」。本项目把以上路径**整体打包、整体恢复**，并在恢复前先把当前状态移到回收区，失败自动回滚。
+
+### 2. 每日签到
+
+签到通过 Electron 的 **DevTools 协议（CDP）** 连接正在运行的客户端，在页面上下文里按文本定位「立即领取」并点击，不调用任何私有接口、不读取凭据。
+
+因此多账号签到只能**串行**：
+
+```
+退出客户端 → 切换账号 A → 带 --remote-debugging-port 启动 → 签到 → 退出
+          → 切换账号 B → … → 全部完成后恢复到原账号
+```
+
+---
+
+## 🚀 快速开始
+
+### 环境要求
+
+- Windows 10 / 11
+- Node.js **22+**（需要内置 `fetch` 与 `WebSocket`）
+- 已安装 WorkBuddy 客户端
+
+### 安装
+
+```bash
+git clone <your-repo-url>
+cd wb-account-center
+cp config.example.json config.json
+```
+
+编辑 `config.json`，把 `workbuddy.exe` 改成你本机的客户端路径：
+
+```json
+{
+  "workbuddy": {
+    "exe": "D:\\Workbuddy\\WorkBuddy.exe"
+  }
+}
+```
+
+### 启动
+
+```bash
+npm start
+```
+
+或直接双击 `start.cmd`。浏览器会自动打开 `http://localhost:5301`。
+
+---
+
+## 📖 使用流程
+
+### 捕获两个账号
+
+1. 登录账号 A → **完全退出** WorkBuddy（托盘右键退出）
+2. 面板点「捕获当前账号」，命名 `A`
+3. 启动客户端，**完整退出登录**，再登录账号 B
+4. 完全退出后，再捕获为 `B`
+
+> ⚠️ 两个快照的 UID 必须不同。面板会在卡片上显示 UID；如果两个快照 UID 一样，说明登录态没换成功，需要重新登录捕获。
+
+### 切换账号
+
+退出客户端 → 在卡片上点「切换」→ 启动客户端。
+
+### 批量签到
+
+点「一键签到全部」。备份账号（`_prev` 等以 `_` 开头的快照）会自动跳过。
+
+> 签到期间客户端会反复重启，请勿手动操作。结束后默认恢复到开始前的账号。
+
+---
+
+## ⚙️ 配置
+
+复制 `config.example.json` 为 `config.json`：
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `workbuddy.exe` | `D:\Workbuddy\WorkBuddy.exe` | 客户端可执行文件 |
+| `workbuddy.dataDir` | `~/.workbuddy` | 客户端数据目录 |
+| `workbuddy.vaultDir` | `~/.workbuddy-accounts` | 快照存放目录 |
+| `server.port` | `5301` | 面板端口（仅监听 127.0.0.1） |
+| `checkin.debugPort` | `9222` | CDP 调试端口 |
+| `checkin.renderWaitMs` | `10000` | 启动后等待页面渲染的时间 |
+| `checkin.portWaitMs` | `60000` | 等待调试端口就绪的上限 |
+| `checkin.restoreAfterRun` | `true` | 批量签到后是否恢复原账号 |
+
+也支持环境变量覆盖：`WB_EXE`、`WBAC_PORT`、`WBAC_VAULT`、`WBAC_CONFIG`。
+
+---
+
+## ⏰ 每日自动签到
+
+用 Windows 计划任务，每天 09:00 自动执行（无需打开面板）：
+
+```bat
+schtasks /Create /TN "WorkBuddy每日签到" ^
+  /TR "\"C:\Program Files\nodejs\node.exe\" \"C:\path\to\wb-account-center\src\cli-checkin.mjs\"" ^
+  /SC DAILY /ST 09:00 /F
+```
+
+命令行用法：
+
+```bash
+npm run checkin          # 只签今天还没签的账号
+npm run checkin -- --force   # 强制全部重签
+npm run checkin:status   # 查看今日状态
+```
+
+---
+
+## 🔒 隐私与安全
+
+- 账号快照只保存在本机 `~/.workbuddy-accounts`，**不会上传任何服务器**。
+- 签到只通过客户端自身的调试协议点击页面，**不读取、不复制登录凭据**。
+- 面板只监听 `127.0.0.1`，局域网其他设备无法访问。
+- 仓库已通过 `.gitignore` 排除 `data/`、`config.json`、`*.tgz`，**不要把这些提交到 GitHub**。
+
+---
+
+## 🧩 常见问题
+
+**切换后还是同一个账号？**
+两个快照的 UID 相同。必须「完整退出登录 → 重新登录」后再捕获，仅关闭窗口不算。
+
+**「启动客户端」只打开了文件夹？**
+旧版本用 `explorer.exe` 传正斜杠路径会被当文件夹；本项目已改用 `Start-Process` 直接拉起 exe。
+
+**签到提示端口未就绪 / 单实例锁？**
+客户端已在运行且没带调试端口。先完全退出，再让脚本带端口启动。
+
+**端口 5301 被占用？**
+面板会自动重试监听；持续失败说明被其他程序占用，改 `config.json` 里的 `server.port`。
+
+**签到成功但页面显示未确认？**
+页面提示可能是短暂 toast。脚本会在「立即领取」按钮消失时也判定成功；以历史记录里的「已签到」为准。
+
+---
+
+## 📁 目录结构
+
+```
+wb-account-center/
+├─ src/
+│  ├─ server.mjs        HTTP 服务与 API
+│  ├─ accounts.mjs      快照 / 切换 / 身份读取
+│  ├─ checkin.mjs       多账号签到编排
+│  ├─ cli-checkin.mjs   命令行入口（计划任务）
+│  └─ paths.mjs         配置与路径
+├─ scripts/
+│  └─ signin.mjs        CDP 签到脚本
+├─ public/
+│  ├─ index.html
+│  ├─ styles.css
+│  └─ app.js
+├─ start.cmd            Windows 一键启动
+├─ config.example.json
+└─ package.json
+```
+
+---
+
+## ⚠️ 免责声明
+
+本项目为个人效率工具，与 WorkBuddy 官方无关。请遵守软件服务条款，仅用于自己拥有合法使用权的账号。因使用不当造成的账号风险由使用者自行承担。
+
+## 📄 License
+
+[MIT](LICENSE)
