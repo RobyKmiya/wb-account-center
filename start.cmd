@@ -3,7 +3,7 @@ chcp 65001 >nul
 title WorkBuddy Account Center
 cd /d "%~dp0"
 
-rem 优先使用 PATH 里的 node；找不到时尝试 WorkBuddy 自带的 Node
+rem Prefer node from PATH; fall back to the Node bundled with WorkBuddy
 set "NODE=node"
 where node >nul 2>nul
 if errorlevel 1 (
@@ -15,17 +15,17 @@ if errorlevel 1 (
 "%NODE%" -v >nul 2>nul
 if errorlevel 1 (
   echo.
-  echo [错误] 未找到 Node.js。请安装 Node.js 22 或更高版本。
-  echo        下载地址: https://nodejs.org/
+  echo [ERROR] Node.js not found. Please install Node.js 22 or newer.
+  echo         Download: https://nodejs.org/
   echo.
   pause
   exit /b 1
 )
 
-echo 正在启动 WorkBuddy Account Center ...
+echo Starting WorkBuddy Account Center ...
 "%NODE%" src\server.mjs
 if errorlevel 1 (
   echo.
-  echo 服务异常退出，请查看上方错误信息。
+  echo Server exited with an error. See messages above.
   pause
 )
