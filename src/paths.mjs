@@ -77,6 +77,23 @@ export const CONFIG = config;
 export const WB_DIR = expandHome(config.workbuddy.dataDir);
 export const VAULT = expandHome(config.workbuddy.vaultDir);
 export const EXE = expandHome(config.workbuddy.exe);
+
+/**
+ * daemon（CodeBuddy 内核）的登录态文件 FileAuthStorage。
+ * 它不在 dataDir 里，而是藏在 AppData 深处——「切换后闪现目标账号又被弹回」
+ * 的根因就是它没跟着账号走：daemon 启动时从这里恢复会话，令牌是谁就登录谁。
+ * 必须随账号一起捕获 / 切换。
+ */
+export const AUTH_FILE = path.join(
+  os.homedir(),
+  'AppData',
+  'Local',
+  'CodeBuddyExtension',
+  'Data',
+  'Public',
+  'auth',
+  'workbuddy-desktop.info',
+);
 export const PORT = Number(config.server.port) || 5301;
 export const HOST = config.server.host || '127.0.0.1';
 export const VERSION = (() => {

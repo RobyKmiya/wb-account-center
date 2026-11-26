@@ -55,11 +55,17 @@ function badgeClass(s) {
 }
 
 async function api(path, body) {
-  const r = await fetch(path, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let r;
+  try {
+    r = await fetch(path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    // 面板服务被连带关掉时，浏览器只会给一句 Failed to fetch
+    throw new Error('OFFLINE');
+  }
   const data = await r.json().catch(() => ({}));
   if (!r.ok || data.ok === false) throw new Error(data.error || `请求失败 (${r.status})`);
   return data;
@@ -167,7 +173,8 @@ function accountCard(a) {
       ${today}
     </div>
     <div class="acc-meta">
-      <span class="pill ${a.hasSession ? 'ok' : 'warn'}">${a.hasSession ? '含登录态 ✓' : '缺少登录态'}</span>
+      <span class="pill ${a.hasSession ? 'ok' : 'warn'}">${a.hasSession ? '客户端登录态 ✓' : '缺少客户端登录态'}</span>
+      <span class="pill ${a.hasAuth !== false ? 'ok' : 'warn'}">${a.hasAuth !== false ? 'daemon 登录态 ✓' : '缺 .auth（切换会被弹回）'}</span>
       <span>${esc(fmtDate(a.mtime))}</span>
       ${a.isBackup ? '<span class="pill backup">备份</span>' : ''}
     </div>
@@ -380,50 +387,93 @@ async function loadSettings() {
 
 /* ---------------- 操作 ---------------- */
 
-async function ensureQuit() {
-  if (!state.status?.running) return true;
-  const ok = await confirmBox({
-    title: '需要先退出客户端',
-    text: '这个操作要求 WorkBuddy 完全退出。现在退出吗？正在进行的对话会中断，属正常现象。',
-    okText: '退出客户端',
-    danger: true,
-  });
-  if (!ok) return false;
-  try {
-    await api('/api/app/quit', {});
-    toast('客户端已退出', 'ok');
-    await refresh();
-    return true;
-  } catch (e) {
-    toast(e.message, 'err');
-    return false;
+const STEP_LABELS = {
+  queued: '排队中…',
+  quitting: '正在退出客户端…',
+  capturing: '正在保存账号快照…',
+  switching: '正在切换账号…',
+  launching: '正在启动客户端…',
+  restarting: '正在恢复面板服务…',
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function friendly(e) {
+  const msg = String(e?.message || e);
+  if (msg === 'OFFLINE') return '面板服务已断开，请重新启动面板后再试';
+  return msg;
+}
+
+/** 等待后台工作进程完成；期间面板服务可能被 WorkBuddy 带走，需要容忍短暂断连 */
+async function waitAction(timeoutMs = 180000) {
+  const deadline = Date.now() + timeoutMs;
+  let offline = 0;
+  let lastStep = '';
+
+  while (Date.now() < deadline) {
+    try {
+      const j = await api('/api/action/status');
+      offline = 0;
+      if (j.status === 'done') return j;
+      if (j.status === 'failed') throw new Error(j.error || '操作失败');
+      if (j.step && j.step !== lastStep) {
+        lastStep = j.step;
+        if (STEP_LABELS[j.step]) toast(STEP_LABELS[j.step]);
+      }
+    } catch (e) {
+      if (e.message === 'OFFLINE') {
+        offline++;
+        if (offline === 1) toast('面板服务正在重启，稍等一下…');
+        if (offline > 40) throw new Error('面板服务未恢复，请重新启动面板');
+      } else {
+        throw e;
+      }
+    }
+    await sleep(800);
   }
+  throw new Error('操作超时，请查看日志');
+}
+
+async function runAction(action, payload = {}) {
+  const endpoints = {
+    quit: '/api/app/quit',
+    capture: '/api/accounts/capture',
+    switch: '/api/accounts/switch',
+  };
+  await api(endpoints[action], payload);
+  return waitAction();
 }
 
 async function captureFlow(presetName) {
   const name = presetName || (await promptBox({
     title: '捕获当前账号',
-    text: '当前登录的是哪个账号？给它起个名字（如：主号、工作号）。',
+    text: '当前登录的是哪个账号？给它起个名字（如：主号、工作号）。捕获过程会自动退出客户端。',
     placeholder: '账号名',
   }));
   if (!name) return;
-  if (!(await ensureQuit())) return;
   try {
-    const r = await api('/api/accounts/capture', { name });
+    await runAction('capture', { name });
     toast(`已保存账号「${name}」`, 'ok');
     state.accounts = [];
     lastAccountsJson = '';
     await refresh();
   } catch (e) {
-    toast(e.message, 'err');
+    toast(friendly(e), 'err');
+    refresh();
   }
 }
 
 async function switchFlow(name) {
-  if (!(await ensureQuit())) return;
+  const ok = await confirmBox({
+    title: `切换到「${name}」？`,
+    text: '会先退出 WorkBuddy（当前对话会中断，属正常现象），再恢复该账号的登录态。',
+    okText: '切换',
+    danger: true,
+  });
+  if (!ok) return;
   try {
-    const r = await api('/api/accounts/switch', { name });
-    const nick = r.identity?.nickname || name;
+    const job = await runAction('switch', { name });
+    const nick = job.identity?.nickname || name;
     toast(`已切换到「${nick}」`, 'ok');
     await refresh();
     const go = await confirmBox({
@@ -437,7 +487,8 @@ async function switchFlow(name) {
       setTimeout(refresh, 2500);
     }
   } catch (e) {
-    toast(e.message, 'err');
+    toast(friendly(e), 'err');
+    refresh();
   }
 }
 
@@ -510,11 +561,12 @@ async function toggleLaunch() {
     });
     if (!ok) return;
     try {
-      await api('/api/app/quit', {});
+      await runAction('quit');
       toast('客户端已退出', 'ok');
       refresh();
     } catch (e) {
-      toast(e.message, 'err');
+      toast(friendly(e), 'err');
+      refresh();
     }
   } else {
     try {

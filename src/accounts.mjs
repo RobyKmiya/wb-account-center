@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { WB_DIR, VAULT, EXE } from './paths.mjs';
+import { WB_DIR, VAULT, EXE, AUTH_FILE } from './paths.mjs';
 
 const run = promisify(execFile);
 
@@ -63,16 +63,40 @@ export function ensureVault() {
 
 /* ---------------- 进程 ---------------- */
 
+/**
+ * 扫描 WorkBuddy 进程，把「还活着的」和「死透但没被系统回收的残留」分开。
+ *
+ * tasklist 会把已经退出的进程壳也列出来：没有可执行路径、没有命令行、
+ * 句柄数 0，taskkill 报「拒绝访问」。这种壳永远等不消失，不能当成
+ * 「客户端还在运行」，否则每次 quitApp 都会误判失败，切号流程整个卡死。
+ */
+async function scanProcesses() {
+  const script = [
+    `$all = @(Get-CimInstance Win32_Process -Filter "Name = 'WorkBuddy.exe'")`,
+    `$live = @($all | Where-Object { $_.ExecutablePath })`,
+    `$ghost = @($all | Where-Object { -not $_.ExecutablePath })`,
+    `Write-Output ('LIVE=' + ($live.ProcessId -join ','))`,
+    `Write-Output ('GHOST=' + ($ghost.ProcessId -join ','))`,
+  ].join('; ');
+  const { stdout } = await run(
+    'powershell',
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { windowsHide: true, timeout: 8000 }
+  );
+  const text = String(stdout || '');
+  const pids = (key) =>
+    (text.match(new RegExp(`${key}=([^\\r\\n]*)`))?.[1] || '')
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+  return { live: pids('LIVE'), ghost: pids('GHOST') };
+}
+
 export async function isRunning() {
   if (process.env.WBAC_SKIP_RUNNING_CHECK === '1') return false; // 仅用于自动化测试
   if (process.platform !== 'win32') return false;
   try {
-    const { stdout } = await run('tasklist', ['/FI', 'IMAGENAME eq WorkBuddy.exe', '/NH'], {
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: 8000,
-    });
-    return /WorkBuddy\.exe/i.test(stdout);
+    return (await scanProcesses()).live.length > 0;
   } catch {
     return false;
   }
@@ -97,7 +121,18 @@ async function taskkill(args) {
 
 /** 强制退出 WorkBuddy，返回是否已完全退出 */
 export async function quitApp({ onLog } = {}) {
-  if (!(await isRunning())) {
+  let scan = { live: [], ghost: [] };
+  try {
+    scan = await scanProcesses();
+  } catch {
+    /* 扫描失败时退回原来的判断 */
+  }
+  if (scan.ghost.length) {
+    onLog?.(
+      `忽略 ${scan.ghost.length} 个无法结束的残留进程（PID ${scan.ghost.slice(0, 3).join(', ')}${scan.ghost.length > 3 ? '…' : ''}）`
+    );
+  }
+  if (!scan.live.length) {
     onLog?.('WorkBuddy 本来就没在运行');
     return true;
   }
@@ -141,14 +176,33 @@ export async function launchApp({ debugPort, onLog } = {}) {
 
 /* ---------------- 身份读取 ---------------- */
 
-/** 从某个数据目录读取账号身份（uid / 昵称 / 是否存在登录态） */
-export async function identityOf(root) {
+/**
+ * 从某个数据目录读取账号身份（uid / 昵称 / 是否存在登录态）
+ * authFile 传入 daemon 登录态文件时，uid 优先取自它——daemon 启动时
+ * 用它恢复会话，它才是「实际会登录成谁」的决定者。
+ */
+export async function identityOf(root, authFile = '') {
   let uid = '';
   let nickname = '';
+  let hasAuth = false;
+
+  if (authFile && fs.existsSync(authFile)) {
+    try {
+      const text = await fsp.readFile(authFile, 'utf8');
+      const m = text.match(/"uid"\s*:\s*"([0-9a-f-]{36})"/);
+      if (m) {
+        uid = m[1];
+        hasAuth = true;
+      }
+    } catch {
+      /* 读取失败按无处理 */
+    }
+  }
+
   const acct = path.join(root, 'storage', 'skeleton', 'account-snapshot.json');
   try {
     const j = JSON.parse(await fsp.readFile(acct, 'utf8'));
-    uid = j?.primary?.uid || '';
+    if (!uid) uid = j?.primary?.uid || '';
     nickname = j?.primary?.nickname || '';
   } catch {
     /* 旧快照没有这个文件 */
@@ -161,7 +215,7 @@ export async function identityOf(root) {
   } catch {
     /* ignore */
   }
-  return { uid, nickname, hasSession };
+  return { uid, nickname, hasSession, hasAuth };
 }
 
 const identCache = new Map();
@@ -253,17 +307,22 @@ export async function capture(name) {
   const out = path.join(VAULT, `${name}.tgz`);
   if (fs.existsSync(out)) throw new Error(`快照「${name}」已存在，请先删除旧快照`);
 
+  if (!fs.existsSync(AUTH_FILE)) {
+    throw new Error(`未找到 daemon 登录态文件：${AUTH_FILE}\n没有它切换账号会被弹回，请确认 WorkBuddy 安装完整`);
+  }
+
   const tmp = `${out}.tmp-${process.pid}`;
   await snapshotCurrent(tmp);
   await fsp.rename(tmp, out);
+  await fsp.copyFile(AUTH_FILE, path.join(VAULT, `${name}.auth`));
 
   const st = await fsp.stat(out);
-  const identity = await identityOf(WB_DIR);
+  const identity = await identityOf(WB_DIR, AUTH_FILE);
   identCache.clear();
   return { name, size: st.size, mtime: st.mtime.toISOString(), ...identity };
 }
 
-/** 切换到指定账号（当前账号自动完整备份为 _prev.tgz） */
+/** 切换到指定账号（当前账号自动完整备份为 _prev.tgz + _prev.auth） */
 export async function switchTo(name) {
   validateName(name);
   ensureVault();
@@ -272,31 +331,56 @@ export async function switchTo(name) {
   const target = path.join(VAULT, `${name}.tgz`);
   if (!fs.existsSync(target)) throw new Error(`没有「${name}」的快照，请先捕获`);
 
+  const authTarget = path.join(VAULT, `${name}.auth`);
+  const hasAuthTarget = fs.existsSync(authTarget);
+
   // 每次切换前无条件刷新 _prev
   const prevTmp = path.join(VAULT, `.prev.tmp-${process.pid}.tgz`);
   await snapshotCurrent(prevTmp);
   await fsp.rename(prevTmp, path.join(VAULT, '_prev.tgz'));
+  if (fs.existsSync(AUTH_FILE)) {
+    await fsp.copyFile(AUTH_FILE, path.join(VAULT, '_prev.auth')).catch(() => {});
+  }
 
   const trash = path.join(VAULT, `.switch-trash-${Date.now()}`);
   await fsp.mkdir(trash, { recursive: true });
   await moveToTrash(trash);
 
+  // daemon 登录态文件切换——不换它，daemon 启动时会把旧账号"弹回来"
+  let authSwapped = false;
+  let authBackup = '';
+  if (hasAuthTarget) {
+    await sleep(1200); // 刚退出客户端，等 daemon 进程彻底落盘退出
+    if (fs.existsSync(AUTH_FILE)) {
+      authBackup = path.join(trash, 'workbuddy-desktop.info');
+      await fsp.copyFile(AUTH_FILE, authBackup);
+    }
+    await fsp.mkdir(path.dirname(AUTH_FILE), { recursive: true });
+    await fsp.copyFile(authTarget, AUTH_FILE);
+    authSwapped = true;
+  }
+
   try {
     await run(TAR, ['-xzf', target, '-C', WB_DIR], { windowsHide: true, timeout: 120000 });
   } catch (e) {
     await restoreFromTrash(trash);
+    if (authBackup) await fsp.copyFile(authBackup, AUTH_FILE).catch(() => {});
     throw new Error(`恢复快照失败，已回滚原登录态：${e.message}`);
   }
   await fsp.rm(trash, { recursive: true, force: true }).catch(() => {});
-  return await identityOf(WB_DIR);
+  return {
+    ...(await identityOf(WB_DIR, AUTH_FILE)),
+    authSwapped,
+  };
 }
 
-/** 删除快照 */
+/** 删除快照（连同配套的 .auth 登录态文件） */
 export async function deleteSnapshot(name) {
   validateName(name);
   const file = path.join(VAULT, `${name}.tgz`);
   if (!fs.existsSync(file)) throw new Error(`没有「${name}」的快照`);
   await fsp.unlink(file);
+  await fsp.unlink(path.join(VAULT, `${name}.auth`)).catch(() => {});
   identCache.clear();
   return true;
 }
@@ -322,6 +406,8 @@ export async function listSnapshots() {
       mtime: st.mtime.toISOString(),
       isBackup: name.startsWith('_'),
       ...identity,
+      // 放在展开之后，避免被 identity 的默认值覆盖
+      hasAuth: fs.existsSync(path.join(VAULT, `${name}.auth`)),
     });
   }
   out.sort((a, b) => {

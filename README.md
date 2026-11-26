@@ -81,11 +81,23 @@ cp config.example.json config.json
 
 ### 启动
 
+推荐双击 **`start-hidden.vbs`**：无窗口后台运行，且进程独立于 WorkBuddy，切换账号时不会被一起关掉。
+
+也可以：
+
 ```bash
-npm start
+npm start          # 前台运行，能看到日志
 ```
 
-或直接双击 `start.cmd`。浏览器会自动打开 `http://localhost:5301`。
+或双击 `start.cmd`（带控制台窗口）。浏览器会自动打开 `http://localhost:5301`。
+
+### 开机自启（可选）
+
+双击 `install-autostart.cmd`，会在「启动」文件夹放一个静默启动项；卸载加 `--remove`：
+
+```bat
+install-autostart.cmd --remove
+```
 
 ---
 
@@ -102,7 +114,9 @@ npm start
 
 ### 切换账号
 
-退出客户端 → 在卡片上点「切换」→ 启动客户端。
+在卡片上点「切换」即可。它会自动完成：退出客户端 → 恢复快照 → 写入 daemon 登录态 → 询问是否启动。
+
+> 切换由独立的 `scripts/action-worker.mjs` 执行，面板只负责派发任务。即使退出客户端时面板服务被连带关掉，切号仍会继续，并自动把面板拉回来。
 
 ### 批量签到
 
@@ -168,8 +182,17 @@ npm run checkin:status   # 查看今日状态
 **「启动客户端」只打开了文件夹？**
 旧版本用 `explorer.exe` 传正斜杠路径会被当文件夹；本项目已改用 `Start-Process` 直接拉起 exe。
 
+**切换时提示 `Failed to fetch`？**
+面板服务跟着 WorkBuddy 一起被关掉了（常见于用命令行/终端启动面板）。现在：
+1. 切换已改为独立工作进程执行，即使面板被关也会继续切完并把面板拉回来；
+2. 推荐改用 `start-hidden.vbs` 后台启动，面板进程不再依附于 WorkBuddy；
+3. 如果页面已经断开，重新双击 `start-hidden.vbs`，刷新页面即可。
+
 **签到提示端口未就绪 / 单实例锁？**
 客户端已在运行且没带调试端口。先完全退出，再让脚本带端口启动。
+
+**每个账号都报「无法完全退出 WorkBuddy」？**
+任务管理器里可能有一个没有路径、没有命令行、结束不掉的 `WorkBuddy.exe` 残留进程（系统没回收的壳）。它不代表客户端在运行。当前版本会自动识别并忽略这类进程，切号不再被它卡住；如果仍失败，先看日志里有没有「忽略 N 个无法结束的残留进程」这一行。
 
 **端口 5301 被占用？**
 面板会自动重试监听；持续失败说明被其他程序占用，改 `config.json` 里的 `server.port`。
@@ -190,12 +213,16 @@ wb-account-center/
 │  ├─ cli-checkin.mjs   命令行入口（计划任务）
 │  └─ paths.mjs         配置与路径
 ├─ scripts/
-│  └─ signin.mjs        CDP 签到脚本
+│  ├─ signin.mjs            CDP 签到脚本
+│  ├─ action-worker.mjs     独立的切号/捕获/退出工作进程
+│  └─ install-autostart.mjs 开机自启安装器
 ├─ public/
 │  ├─ index.html
 │  ├─ styles.css
 │  └─ app.js
-├─ start.cmd            Windows 一键启动
+├─ start-hidden.vbs     后台静默启动（推荐）
+├─ start.cmd            Windows 一键启动（带控制台）
+├─ install-autostart.cmd 安装开机自启
 ├─ config.example.json
 └─ package.json
 ```

@@ -175,6 +175,9 @@ async function checkInAccount(name, opts, logFn) {
 
   logFn('切换账号登录态…');
   const ident = await acc.switchTo(name);
+  if (ident.authSwapped === false) {
+    logFn('⚠ 该快照没有配套 .auth 登录态文件，daemon 会用旧令牌把账号弹回去——请删除后用「捕获」重新保存');
+  }
   logFn(`已切换：${ident.nickname || name}${ident.uid ? `（${ident.uid.slice(0, 8)}…）` : ''}`);
 
   await acc.launchApp({ debugPort, onLog: logFn });

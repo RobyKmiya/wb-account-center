@@ -10,6 +10,7 @@ import { spawn } from 'node:child_process';
 import {
   ROOT,
   PUBLIC_DIR,
+  DATA_DIR,
   LOG_DIR,
   CONFIG,
   EXE,
@@ -57,6 +58,98 @@ async function readBody(req) {
   }
 }
 
+/* ---------------- 账号操作任务 ---------------- */
+
+const ACTION_SPEC = path.join(DATA_DIR, 'action-spec.json');
+const ACTION_JOB = path.join(DATA_DIR, 'action-job.json');
+const ACTION_WORKER = path.join(ROOT, 'scripts', 'action-worker.mjs');
+const ACTION_RUNNER = path.join(DATA_DIR, 'run-action.vbs');
+
+function readActionJob() {
+  try {
+    return JSON.parse(fs.readFileSync(ACTION_JOB, 'utf8'));
+  } catch {
+    return { status: 'idle' };
+  }
+}
+
+function actionBusy() {
+  const job = readActionJob();
+  if (!job || !['queued', 'running'].includes(job.status)) return false;
+  const started = Date.parse(job.startedAt || job.at || 0);
+  return !Number.isFinite(started) || Date.now() - started < 10 * 60 * 1000;
+}
+
+/**
+ * 拉起独立工作进程。
+ * 关键：通过 explorer 启动 wscript，让工作进程落在 WorkBuddy 进程树之外，
+ *       这样「退出 WorkBuddy」不会把它一起杀掉。
+ */
+function launchAction(action, payload = {}) {
+  const id = `${Date.now()}`;
+  const spec = { id, action, name: payload.name || '', launch: !!payload.launch };
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(ACTION_SPEC, JSON.stringify(spec, null, 2), 'utf8');
+  fs.writeFileSync(
+    ACTION_JOB,
+    JSON.stringify(
+      {
+        id,
+        action,
+        name: spec.name,
+        status: 'queued',
+        step: 'queued',
+        startedAt: new Date().toISOString(),
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+
+  // 把面板当前的路径/端口覆盖项传给工作进程，避免它用默认值再起一个服务
+  const envLines = ['WBAC_PORT', 'WBAC_DATA', 'WBAC_VAULT', 'WBAC_ACTION_DIR', 'WBAC_CONFIG', 'WB_EXE']
+    .filter((k) => process.env[k])
+    .map((k) => `env("${k}") = "${String(process.env[k]).replace(/"/g, '""')}"`);
+
+  const vbs = [
+    'Set sh = CreateObject("WScript.Shell")',
+    'Set env = sh.Environment("Process")',
+    ...envLines,
+    `sh.CurrentDirectory = "${ROOT}"`,
+    `sh.Run """${process.execPath}"" ""${ACTION_WORKER}""", 0, False`,
+  ].join('\r\n');
+  fs.writeFileSync(ACTION_RUNNER, vbs, 'utf8');
+
+  let ok = false;
+  try {
+    const p = spawn('explorer.exe', [ACTION_RUNNER], { detached: true, stdio: 'ignore', windowsHide: true });
+    p.unref();
+    ok = true;
+  } catch {
+    /* fallback below */
+  }
+
+  const fallback = () => {
+    const p = spawn(process.execPath, [ACTION_WORKER], {
+      cwd: ROOT,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: { ...process.env },
+    });
+    p.unref();
+  };
+  if (!ok) fallback();
+  // explorer 偶发不响应：3 秒后任务还没开始就直接兜底拉起
+  setTimeout(() => {
+    const job = readActionJob();
+    if (job.id === id && job.status === 'queued') fallback();
+  }, 3000).unref?.();
+
+  return id;
+}
+
 function fmtSize(n) {
   if (!n) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -71,7 +164,7 @@ function fmtSize(n) {
 
 async function buildAccounts() {
   const [list, status] = await Promise.all([acc.listSnapshots(), acc.getStatus()]);
-  const current = await acc.identityOf(status.dataDir);
+  const current = await acc.identityOf(status.dataDir, acc.AUTH_FILE);
   const recs = checkin.todayRecords();
   return list.map((s) => ({
     ...s,
@@ -93,7 +186,8 @@ async function serveStatic(req, res, pathname) {
     const ext = path.extname(file).toLowerCase();
     res.writeHead(200, {
       'Content-Type': MIME[ext] || 'application/octet-stream',
-      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+      // 本地面板，永远不缓存，避免更新后浏览器还跑旧 JS
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
     });
     fs.createReadStream(file).pipe(res);
   } catch {
@@ -122,7 +216,7 @@ const server = http.createServer(async (req, res) => {
     /* ---------- API ---------- */
     if (p === '/api/status' && m === 'GET') {
       const status = await acc.getStatus();
-      const current = await acc.identityOf(status.dataDir);
+      const current = await acc.identityOf(status.dataDir, acc.AUTH_FILE);
       return sendJson(res, 200, {
         ...status,
         currentUid: current.uid,
@@ -144,15 +238,33 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/accounts/capture' && m === 'POST') {
+      if (actionBusy()) return fail(res, 409, '已有账号操作在进行，请稍候');
       const { name } = await readBody(req);
-      const info = await acc.capture(String(name || '').trim());
-      return sendJson(res, 200, { ok: true, account: info });
+      const clean = String(name || '').trim();
+      try {
+        acc.validateName(clean);
+      } catch (e) {
+        return fail(res, 400, e.message);
+      }
+      launchAction('capture', { name: clean });
+      return sendJson(res, 200, { ok: true, async: true });
     }
 
     if (p === '/api/accounts/switch' && m === 'POST') {
-      const { name } = await readBody(req);
-      const info = await acc.switchTo(String(name || '').trim());
-      return sendJson(res, 200, { ok: true, identity: info });
+      if (actionBusy()) return fail(res, 409, '已有账号操作在进行，请稍候');
+      const body = await readBody(req);
+      const clean = String(body.name || '').trim();
+      try {
+        acc.validateName(clean);
+      } catch (e) {
+        return fail(res, 400, e.message);
+      }
+      launchAction('switch', { name: clean, launch: !!body.launch });
+      return sendJson(res, 200, { ok: true, async: true });
+    }
+
+    if (p === '/api/action/status' && m === 'GET') {
+      return sendJson(res, 200, readActionJob());
     }
 
     if (p === '/api/accounts/delete' && m === 'POST') {
@@ -162,8 +274,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/app/quit' && m === 'POST') {
-      const ok = await acc.quitApp();
-      return sendJson(res, 200, { ok, running: !(await acc.isRunning()) });
+      if (actionBusy()) return fail(res, 409, '已有账号操作在进行，请稍候');
+      launchAction('quit');
+      return sendJson(res, 200, { ok: true, async: true });
     }
 
     if (p === '/api/app/launch' && m === 'POST') {
