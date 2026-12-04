@@ -20,7 +20,7 @@ jobs:
           node-version: '22'
 
       - name: Install bundling tools
-        run: npm install --no-save esbuild postject
+        run: npm install --no-save esbuild postject resedit
 
       - name: Bundle server into one CommonJS module
         run: npx esbuild src/server.mjs --bundle --platform=node --format=cjs --target=node22 --outfile=dist/server.bundle.cjs
@@ -34,6 +34,9 @@ jobs:
           $node = (Get-Command node).Source
           Copy-Item $node "dist/WbAccountCenter.exe"
           npx postject "dist/WbAccountCenter.exe" NODE_SEA_BLOB dist/sea-prep.blob --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2
+
+      - name: Apply custom icon
+        run: node scripts/set-exe-icon.mjs dist/WbAccountCenter.exe assets/wb-account-center.ico
 
       - name: Read version
         id: version
