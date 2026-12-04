@@ -6,16 +6,15 @@
  *
  * 备份账号（名字以 _ 开头，如 _prev）默认跳过。
  */
-import { spawn } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
-import { ROOT, LOG_DIR, STATE_FILE, CONFIG, WB_DIR } from './paths.mjs';
+import { LOG_DIR, STATE_FILE, CONFIG, WB_DIR } from './paths.mjs';
 import * as acc from './accounts.mjs';
 import { captureFromCdp } from './credits.mjs';
-
-const SIGNIN = path.join(ROOT, 'scripts', 'signin.mjs');
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 签到逻辑改成同进程模块调用：单文件 exe 里没有 scripts/signin.mjs 这个文件，
+// 以前 spawn(execPath, [signin.mjs]) 会直接 ENOENT（会被误当成「签到失败」）。
+import { signIn, canceledError } from '../scripts/signin.mjs';
 
 export const LABELS = {
   queued: '排队中',
@@ -77,21 +76,85 @@ async function record(name, status, error) {
 
 /* ---------------- 任务状态 ---------------- */
 
+/**
+ * 任务状态机：
+ *   running  → 正常串行签到
+ *   canceling→ 已收到「停止」，正在中断当前账号（再按一次会跳过恢复原账号）
+ *   canceled → 已中止
+ *   done     → 全部跑完
+ */
 let job = {
   id: null,
   running: false,
+  status: 'idle',
   mode: null,
   startedAt: null,
   finishedAt: null,
   total: 0,
   index: 0,
   current: null,
+  cancelRequested: false,
+  skipRestore: false,
+  canceledAt: null,
   results: {},
   logs: [],
 };
 
+/** 当前任务的中止控制器：面板点「停止」时 abort 它，所有等待立刻中断 */
+let jobAbort = null;
+
 export function getJob() {
   return job;
+}
+
+export function isJobRunning() {
+  return !!job?.running;
+}
+
+/** 可被「停止」打断的等待 */
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(canceledError());
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(canceledError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function ensureLive(signal) {
+  if (signal?.aborted) throw canceledError();
+}
+
+/**
+ * 中止当前签到任务（面板上的「停止」）。
+ * 第一次：立即中断正在进行的账号；
+ * 第二次：连「恢复原账号」也跳过，彻底停手。
+ */
+export function cancelJob() {
+  if (!job?.running) {
+    return { ok: false, error: '当前没有正在运行的签到任务' };
+  }
+  if (job.status === 'canceling') {
+    job.skipRestore = true;
+    pushJobLog('再按一次「停止」：恢复原账号也跳过');
+    return { ok: true, second: true };
+  }
+  job.status = 'canceling';
+  job.cancelRequested = true;
+  job.canceledAt = new Date().toISOString();
+  pushJobLog('⏹ 已收到停止指令，正在立即中断…');
+  try {
+    jobAbort?.abort();
+  } catch {
+    /* ignore */
+  }
+  return { ok: true };
 }
 
 function pushJobLog(line) {
@@ -108,15 +171,20 @@ function newJob(mode, names) {
   job = {
     id: `${Date.now()}`,
     running: true,
+    status: 'running',
     mode,
     startedAt: new Date().toISOString(),
     finishedAt: null,
     total: names.length,
     index: 0,
     current: null,
+    cancelRequested: false,
+    skipRestore: false,
+    canceledAt: null,
     results: Object.fromEntries(names.map((n) => [n, 'queued'])),
     logs: [],
   };
+  jobAbort = new AbortController();
   return job;
 }
 
@@ -204,41 +272,25 @@ function transientError(message) {
   return e;
 }
 
-function runSignin(port, logFn) {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [SIGNIN, '--port', String(port)], {
-      cwd: path.dirname(SIGNIN),
-      env: { ...process.env, WBAC_LOG_DIR: LOG_DIR },
-      windowsHide: true,
-    });
-    const onData = (d) => logFn(String(d));
-    child.stdout.on('data', onData);
-    child.stderr.on('data', onData);
-    const timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {
-        /* ignore */
-      }
-      logFn('签到脚本超时，已终止');
-    }, 180000);
-    child.on('exit', (code) => {
-      clearTimeout(timer);
-      resolve(code ?? 1);
-    });
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      logFn(`签到脚本启动失败：${e.message}`);
-      resolve(1);
-    });
-  });
+/**
+ * 跑一次签到。
+ *
+ * 以前是 spawn(process.execPath, [scripts/signin.mjs])：打包成单文件 exe 后
+ * 磁盘上根本没有那个 .mjs，cwd 也不存在，于是必然 `spawn ... ENOENT`，
+ * 4 个账号全被判「待确认」。现在直接同进程调用 signIn()，顺便让「停止」
+ * 能真正打断它（子进程那种只能 kill，收不到清理机会）。
+ */
+async function runSignin(port, logFn, signal) {
+  const r = await signIn({ port, onLog: logFn, signal, timeoutMs: 180000, logDir: LOG_DIR });
+  return r.code;
 }
 
 /* ---------------- 单账号 ---------------- */
 
 async function checkInAccount(name, opts, logFn) {
-  const { debugPort, renderWaitMs, portWaitMs, dynamicPort } = opts;
+  const { debugPort, renderWaitMs, portWaitMs, dynamicPort, signal } = opts;
   logFn(`—— 账号「${name}」——`);
+  ensureLive(signal);
 
   logFn('检查并退出 WorkBuddy…');
   if (!(await acc.quitApp({ onLog: logFn }))) {
@@ -246,6 +298,7 @@ async function checkInAccount(name, opts, logFn) {
     e.permanent = true; // 环境问题，重试也没用
     throw e;
   }
+  ensureLive(signal);
 
   logFn('切换账号登录态…');
   const ident = await acc.switchTo(name);
@@ -253,6 +306,7 @@ async function checkInAccount(name, opts, logFn) {
     logFn('⚠ 该快照没有配套 .auth 登录态文件，daemon 会用旧令牌把账号弹回去——请删除后用「捕获」重新保存');
   }
   logFn(`已切换：${ident.nickname || name}${ident.uid ? `（${ident.uid.slice(0, 8)}…）` : ''}`);
+  ensureLive(signal);
 
   // 每轮都换端口：上一轮实例刚结束时 9222 可能还被残留套接字占着
   const port = dynamicPort === false ? debugPort : await pickFreePort(debugPort);
@@ -265,6 +319,7 @@ async function checkInAccount(name, opts, logFn) {
   let pages = [];
   let lastAliveCheck = Date.now();
   while (Date.now() < deadline) {
+    ensureLive(signal);
     info = await portAlive(port);
     if (info) {
       pages = (await pageTargets(port)) || [];
@@ -278,7 +333,7 @@ async function checkInAccount(name, opts, logFn) {
         throw transientError('客户端启动后自行退出，页面没能起来（多半是有已下载好的自动更新，在开窗前就退出安装）');
       }
     }
-    await sleep(1200);
+    await sleepAbortable(1200, signal);
   }
   if (!info) {
     throw transientError(`等待 ${Math.round(portWaitMs / 1000)} 秒后调试端口 ${port} 仍未就绪`);
@@ -289,9 +344,9 @@ async function checkInAccount(name, opts, logFn) {
   logFn(`调试端口已就绪：${info.Browser || 'Electron'}（页面 ${pages.length} 个）`);
 
   logFn('等待页面渲染…');
-  await sleep(renderWaitMs);
+  await sleepAbortable(renderWaitMs, signal);
 
-  const code = await runSignin(port, logFn);
+  const code = await runSignin(port, logFn, signal);
 
   // 额度/到期时间：借用同一个调试端口和该账号的实时登录态旁路抓一次，
   // 失败不影响签到结果（快照里的旧 cookie 会 401，不能拿来当数据源）
@@ -311,6 +366,7 @@ async function checkInAccount(name, opts, logFn) {
 
 async function runSequence(names, opts, logFn, setResult) {
   const cfg = CONFIG.checkin;
+  const signal = jobAbort?.signal;
   const debugPort = opts.debugPort ?? cfg.debugPort;
   const dynamicPort = opts.dynamicPort ?? cfg.dynamicPort;
   const renderWaitMs = opts.renderWaitMs ?? cfg.renderWaitMs;
@@ -324,66 +380,92 @@ async function runSequence(names, opts, logFn, setResult) {
 
   logFn(`开始签到 ${names.length} 个账号${original ? `，结束后恢复到「${original.name}」` : ''}`);
 
-  for (let i = 0; i < names.length; i++) {
-    const name = names[i];
-    if (job) job.index = i;
+  let canceled = false;
+  let lastTouched = null;
 
-    let status = null;
-    let lastError = null;
+  try {
+    for (let i = 0; i < names.length; i++) {
+      ensureLive(signal);
+      const name = names[i];
+      if (job) {
+        job.index = i;
+        job.current = name;
+      }
+      lastTouched = name;
 
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-      status = null;
-      try {
-        status = await checkInAccount(
-          name,
-          { debugPort, dynamicPort, renderWaitMs, portWaitMs },
-          logFn
-        );
-        // 明确失败/待确认算「可重试」，成功和已领过不再折腾
-        if ((status === 'failed' || status === 'unconfirmed') && attempt < attempts) {
-          logFn(`↻ 第 ${attempt} 次未成功（${LABELS[status] || status}），重试…`);
-          await sleep(1500);
-          continue;
+      let status = null;
+      let lastError = null;
+
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        status = null;
+        try {
+          status = await checkInAccount(
+            name,
+            { debugPort, dynamicPort, renderWaitMs, portWaitMs, signal },
+            logFn
+          );
+          // 明确失败/待确认算「可重试」，成功和已领过不再折腾
+          if ((status === 'failed' || status === 'unconfirmed') && attempt < attempts) {
+            logFn(`↻ 第 ${attempt} 次未成功（${LABELS[status] || status}），重试…`);
+            await sleepAbortable(1500, signal);
+            continue;
+          }
+          break;
+        } catch (e) {
+          if (e?.canceled) throw e; // 停止指令：直接跳出整轮，不再重试
+          lastError = e;
+          if (e.permanent || attempt >= attempts) break;
+          logFn(`↻ ${e.message}；重试…`);
+          await sleepAbortable(1500, signal);
         }
-        break;
-      } catch (e) {
-        lastError = e;
-        if (e.permanent || attempt >= attempts) break;
-        logFn(`↻ ${e.message}；重试…`);
-        await sleep(1500);
+      }
+
+      if (status) {
+        setResult(name, status);
+        await record(name, status);
+        logFn(`✓「${name}」结果：${LABELS[status] || status}`);
+      } else {
+        const msg = lastError?.message || '签到未成功（页面未确认）';
+        setResult(name, 'failed');
+        await record(name, 'failed', msg);
+        logFn(`✗「${name}」失败：${msg}`);
       }
     }
-
-    if (status) {
-      setResult(name, status);
-      await record(name, status);
-      logFn(`✓「${name}」结果：${LABELS[status] || status}`);
-    } else {
-      const msg = lastError?.message || '签到未成功（页面未确认）';
-      setResult(name, 'failed');
-      await record(name, 'failed', msg);
-      logFn(`✗「${name}」失败：${msg}`);
+  } catch (e) {
+    if (!e?.canceled) throw e;
+    canceled = true;
+    logFn('⏹ 已停止：后面的账号不再执行（未开始的记为「已跳过」）');
+    for (const [n, s] of Object.entries(job?.results || {})) {
+      if (s === 'queued') setResult(n, 'skipped');
     }
+  } finally {
+    if (job) job.current = null;
   }
 
   if (restore && original) {
-    logFn(`正在恢复到原账号「${original.name}」…`);
-    try {
-      await acc.quitApp({ onLog: logFn });
-      await acc.switchTo(original.name);
-      await acc.launchApp({ onLog: logFn });
-      logFn(`已恢复到「${original.name}」`);
-    } catch (e) {
-      logFn(`⚠ 恢复原账号失败：${e.message}`);
+    if (job?.skipRestore) {
+      logFn(`已跳过恢复，客户端当前停留在「${lastTouched || original.name}」`);
+    } else {
+      logFn(`正在恢复到原账号「${original.name}」…`);
+      try {
+        // 每一步之间都看一眼「跳过恢复」：中止时连按两次停止就能立刻收手
+        if (!job?.skipRestore) await acc.quitApp({ onLog: logFn });
+        if (!job?.skipRestore) await acc.switchTo(original.name);
+        if (!job?.skipRestore) await acc.launchApp({ onLog: logFn });
+        if (job?.skipRestore) logFn(`已跳过恢复，客户端当前停留在「${lastTouched || original.name}」`);
+        else logFn(`已恢复到「${original.name}」`);
+      } catch (e) {
+        logFn(`⚠ 恢复原账号失败：${e.message}`);
+      }
     }
   }
 
-  logFn('全部完成');
+  logFn(canceled ? '任务已中止' : '全部完成');
 }
 
 /** 一键签到全部（后台任务，返回当前 job 快照） */
 export async function startAll(opts = {}) {
-  if (job.running) throw new Error('已有任务在运行，请等待完成');
+  if (job.running) throw new Error('已有任务在运行，请先「停止」或等待完成');
   const snaps = await acc.listSnapshots();
   const names = snaps.filter((s) => opts.includeBackup || !s.isBackup).map((s) => s.name);
   if (!names.length) throw new Error('没有可签到的账号（备份账号默认跳过）');
@@ -400,8 +482,10 @@ export async function startAll(opts = {}) {
     })
     .finally(() => {
       job.running = false;
+      job.status = job.cancelRequested ? 'canceled' : 'done';
       job.finishedAt = new Date().toISOString();
       job.current = null;
+      jobAbort = null;
     });
 
   return job;
@@ -409,7 +493,7 @@ export async function startAll(opts = {}) {
 
 /** 单独签到某个账号 */
 export async function startOne(name, opts = {}) {
-  if (job.running) throw new Error('已有任务在运行，请等待完成');
+  if (job.running) throw new Error('已有任务在运行，请先「停止」或等待完成');
   acc.validateName(name);
 
   newJob('one', [name]);
@@ -424,8 +508,10 @@ export async function startOne(name, opts = {}) {
     })
     .finally(() => {
       job.running = false;
+      job.status = job.cancelRequested ? 'canceled' : 'done';
       job.finishedAt = new Date().toISOString();
       job.current = null;
+      jobAbort = null;
     });
 
   return job;

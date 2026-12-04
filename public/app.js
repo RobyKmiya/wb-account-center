@@ -259,42 +259,75 @@ function renderAccounts(force = false) {
 function renderJob() {
   const job = state.job;
   const existing = $('#jobDock');
+  const stopBtn = $('#checkinStopBtn');
 
   if (!job || !job.running) {
     if (existing) existing.remove();
+    if (stopBtn) {
+      stopBtn.disabled = true;
+      stopBtn.textContent = '停止';
+    }
     if (lastJobRunning) {
       lastJobRunning = false;
       const results = job?.results || {};
       const ok = Object.values(results).filter((v) => v === 'success' || v === 'already').length;
       const total = Object.keys(results).length;
-      toast(total ? `签到任务完成：${ok}/${total} 成功` : '签到任务已结束', ok === total ? 'ok' : '');
+      if (job?.status === 'canceled') {
+        toast(total ? `签到已中止：${ok}/${total} 成功` : '签到已中止', '');
+      } else {
+        toast(total ? `签到任务完成：${ok}/${total} 成功` : '签到任务已结束', ok === total ? 'ok' : '');
+      }
       refresh();
     }
     return;
   }
 
   lastJobRunning = true;
+  const canceling = job.status === 'canceling';
+  if (stopBtn) {
+    stopBtn.disabled = false;
+    stopBtn.textContent = canceling ? '正在停止…' : '停止签到';
+  }
+
   const dock = existing || document.createElement('div');
   if (!existing) {
     dock.id = 'jobDock';
     dock.className = 'job-dock';
+    // innerHTML 每次轮询都重建，所以点击事件挂在外层（属性不会丢）
+    dock.onclick = (ev) => {
+      if (ev.target.closest('#jobStopBtn')) stopJob();
+    };
     document.body.appendChild(dock);
   }
 
   const vals = Object.values(job.results || {});
-  const finished = vals.filter((v) => ['success', 'already', 'failed', 'unconfirmed'].includes(v)).length;
+  const finished = vals.filter((v) => ['success', 'already', 'failed', 'unconfirmed', 'skipped'].includes(v)).length;
   const pct = job.total ? Math.round((finished / job.total) * 100) : 0;
   const logs = (job.logs || []).slice(-5);
 
   dock.innerHTML = `<div class="job-head">
       <div>
-        <div class="job-title">${job.mode === 'all' ? '正在签到全部账号' : '正在签到单个账号'}</div>
+        <div class="job-title">${canceling ? '正在停止签到…' : job.mode === 'all' ? '正在签到全部账号' : '正在签到单个账号'}</div>
         <div class="job-sub">${finished}/${job.total} 完成${job.current ? ` · 当前：${esc(job.current)}` : ''}</div>
       </div>
-      <span class="badge running">运行中</span>
+      <div class="row-gap">
+        <span class="badge ${canceling ? 'warn' : 'running'}">${canceling ? '停止中' : '运行中'}</span>
+        <button class="btn danger sm" id="jobStopBtn" title="${canceling ? '再点一次：连「恢复原账号」也跳过' : '立即中断签到'}">${canceling ? '跳过恢复' : '停止'}</button>
+      </div>
     </div>
     <div class="progress"><div class="bar" style="width:${pct}%"></div></div>
     <div class="job-log">${logs.map((l) => `<div>${esc(l)}</div>`).join('') || '<div>准备中…</div>'}</div>`;
+}
+
+/** 中止正在跑的签到：第一次立即中断，第二次连恢复原账号也跳过 */
+async function stopJob() {
+  try {
+    const r = await api('/api/checkin/cancel', {});
+    toast(r.second ? '已改为跳过恢复原账号' : '已发出停止指令，正在中断…', r.second ? '' : 'ok');
+    refresh();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
 }
 
 function visibleLogs() {
@@ -616,7 +649,7 @@ async function checkinAll() {
     title: '一键签到全部账号',
     text: `将依次处理 ${accounts.length} 个账号：退出客户端 → 切换 → 带调试端口启动 → 签到。全程约 ${
       accounts.length * 40
-    } 秒，期间客户端会反复重启，请勿手动操作。备份账号会自动跳过。`,
+    } 秒，期间客户端会反复重启，请勿手动操作。备份账号会自动跳过。中途想停，随时点右下角的「停止」。`,
     okText: '开始签到',
   });
   if (!ok) return;
@@ -747,6 +780,8 @@ function bind() {
   $('#ledgerRefreshBtn').onclick = (e) => refreshCredits(e.currentTarget);
   $('#checkinAllBtn').onclick = checkinAll;
   $('#checkinAllBtn2').onclick = checkinAll;
+  const stopBtnEl = $('#checkinStopBtn');
+  if (stopBtnEl) stopBtnEl.onclick = stopJob;
   $('#captureQuickBtn').onclick = () => captureFlow();
   $('#captureBtn').onclick = () => {
     const name = $('#captureName').value.trim();

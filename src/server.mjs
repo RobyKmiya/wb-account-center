@@ -24,6 +24,7 @@ import {
 import * as acc from './accounts.mjs';
 import * as checkin from './checkin.mjs';
 import * as credits from './credits.mjs';
+import { signIn } from '../scripts/signin.mjs';
 
 // 单文件 exe（Node SEA）把 public/ 内嵌进二进制；dev 模式下这里只是个空壳。
 // 用 createRequire 同步加载，避免顶层 await —— 打包成 CJS 时顶层 await 不可用。
@@ -104,6 +105,91 @@ function actionBusy() {
   return !Number.isFinite(started) || Date.now() - started < 10 * 60 * 1000;
 }
 
+function patchActionJob(patch) {
+  let cur = {};
+  try {
+    cur = JSON.parse(fs.readFileSync(ACTION_JOB, 'utf8'));
+  } catch {
+    /* ignore */
+  }
+  const next = { ...cur, ...patch, at: new Date().toISOString() };
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = `${ACTION_JOB}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+    fs.renameSync(tmp, ACTION_JOB);
+  } catch {
+    /* ignore */
+  }
+  return next;
+}
+
+function actionLog(line) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.appendFileSync(
+      path.join(DATA_DIR, 'action.log'),
+      `[${new Date().toLocaleString('zh-CN', { hour12: false })}] ${line}\n`,
+      'utf8'
+    );
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * 在本进程里执行账号操作（退出 / 捕获 / 切换）。
+ *
+ * 单文件 exe 里没有 scripts/action-worker.mjs 这个文件，spawn 会直接失败，
+ * 严重时还会用一个参数把 exe 再拉起一遍（等于又开一个面板抢 5301）。
+ * 面板 exe 本身就是独立进程、不依附 WorkBuddy 的进程树，所以直接在这里做同样安全。
+ */
+async function runActionInline(id, spec) {
+  const { action, name = '', launch = false } = spec;
+  const log = (l) => actionLog(l);
+  patchActionJob({ id, action, name, status: 'running', step: 'quitting', error: '' });
+  log(`开始操作(进程内): ${action} ${name}`);
+  try {
+    if (action === 'quit') {
+      if (!(await acc.quitApp({ onLog: log }))) throw new Error('无法完全退出 WorkBuddy');
+      patchActionJob({ status: 'done', step: 'done', finishedAt: new Date().toISOString() });
+      return;
+    }
+
+    if (!(await acc.quitApp({ onLog: log }))) throw new Error('无法完全退出 WorkBuddy');
+
+    if (action === 'capture') {
+      patchActionJob({ step: 'capturing' });
+      const info = await acc.capture(name);
+      patchActionJob({
+        status: 'done',
+        step: 'done',
+        identity: { uid: info.uid, nickname: info.nickname },
+        finishedAt: new Date().toISOString(),
+      });
+      log(`捕获完成: ${name} ${info.uid}`);
+      return;
+    }
+
+    if (action === 'switch') {
+      patchActionJob({ step: 'switching' });
+      const identity = await acc.switchTo(name);
+      log(`切换完成: ${name} -> ${identity.nickname || identity.uid}`);
+      if (launch) {
+        patchActionJob({ step: 'launching', identity });
+        await acc.launchApp({ onLog: log });
+      }
+      patchActionJob({ status: 'done', step: 'done', identity, finishedAt: new Date().toISOString() });
+      return;
+    }
+
+    throw new Error(`未知操作: ${action}`);
+  } catch (e) {
+    log(`操作失败: ${e.message}`);
+    patchActionJob({ status: 'failed', step: 'failed', error: e.message, finishedAt: new Date().toISOString() });
+  }
+}
+
 /**
  * 拉起独立工作进程。
  * 关键：通过 explorer 启动 wscript，让工作进程落在 WorkBuddy 进程树之外，
@@ -130,6 +216,14 @@ function launchAction(action, payload = {}) {
     ),
     'utf8'
   );
+
+  // 单文件 exe 里 worker 脚本不存在：直接在本进程执行，别再 spawn 一个空任务
+  if (!fs.existsSync(ACTION_WORKER)) {
+    setTimeout(() => {
+      runActionInline(id, spec).catch((e) => actionLog(`操作异常: ${e.message}`));
+    }, 50);
+    return id;
+  }
 
   // 把面板当前的路径/端口覆盖项传给工作进程，避免它用默认值再起一个服务
   const envLines = ['WBAC_PORT', 'WBAC_DATA', 'WBAC_VAULT', 'WBAC_ACTION_DIR', 'WBAC_CONFIG', 'WB_EXE']
@@ -337,6 +431,29 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const job = await checkin.startOne(String(body.name || '').trim());
       return sendJson(res, 200, { ok: true, job });
+    }
+
+    // 停止/中止正在跑的签到（面板上的「停止」按钮）
+    if (p === '/api/checkin/cancel' && m === 'POST') {
+      const r = checkin.cancelJob();
+      if (!r.ok) return fail(res, 409, r.error);
+      return sendJson(res, 200, { ok: true, second: !!r.second, job: checkin.getJob() });
+    }
+
+    // 只探测不点击：客户端带调试端口启动时，可以先确认「这个页面到底能不能签到」
+    if (p === '/api/checkin/probe' && m === 'POST') {
+      const body = await readBody(req);
+      const port = Number(body.port);
+      if (!port) return fail(res, 400, '需要指定调试端口 port');
+      const lines = [];
+      const r = await signIn({
+        port,
+        probe: true,
+        onLog: (l) => lines.push(l),
+        timeoutMs: 45000,
+        logDir: LOG_DIR,
+      });
+      return sendJson(res, 200, { ok: true, code: r.code, status: r.status, lines });
     }
 
     if (p === '/api/job' && m === 'GET') {

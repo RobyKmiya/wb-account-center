@@ -137,7 +137,10 @@
         <div class="card">
           <div class="section-head tight">
             <h2>今日签到</h2>
-            <button class="btn primary" id="checkinAllBtn2">一键签到全部</button>
+            <div class="row-gap">
+              <button class="btn danger" id="checkinStopBtn" disabled title="立即中断签到">停止</button>
+              <button class="btn primary" id="checkinAllBtn2">一键签到全部</button>
+            </div>
           </div>
           <div id="todayTable" class="table-wrap"></div>
         </div>
