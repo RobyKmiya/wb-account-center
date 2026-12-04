@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WorkBuddy Account Center</title>
-  <link rel="stylesheet" href="/styles.css?v=20261127">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%23a855f7'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Ctext x='32' y='42' font-size='26' font-family='Arial' font-weight='bold' fill='white' text-anchor='middle'%3EWB%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css?v=20261204">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg?v=20261204">
+  <link rel="apple-touch-icon" href="/icon.png?v=20261204">
 </head>
 <body>
   <div class="app">
@@ -22,6 +23,7 @@
         <button class="nav-item active" data-tab="overview"><span class="nav-ico">◎</span>总览</button>
         <button class="nav-item" data-tab="accounts"><span class="nav-ico">◍</span>账号</button>
         <button class="nav-item" data-tab="checkin"><span class="nav-ico">✓</span>签到</button>
+        <button class="nav-item" data-tab="ledger"><span class="nav-ico">◈</span>账本</button>
         <button class="nav-item" data-tab="logs"><span class="nav-ico">≡</span>日志</button>
         <button class="nav-item" data-tab="settings"><span class="nav-ico">⚙</span>设置</button>
       </nav>
@@ -76,6 +78,11 @@
             <div class="stat-value" id="statPort">–</div>
             <div class="stat-hint">签到使用 CDP</div>
           </div>
+          <div class="stat">
+            <div class="stat-label">积分余额合计</div>
+            <div class="stat-value" id="statCredits">–</div>
+            <div class="stat-hint" id="statCreditsHint">签到后自动更新</div>
+          </div>
         </div>
 
         <div class="hero">
@@ -117,7 +124,10 @@
 
         <div class="section-head">
           <h2>全部账号</h2>
-          <span class="muted" id="accountCount"></span>
+          <div class="row-gap">
+            <span class="muted" id="accountCount"></span>
+            <button class="btn ghost sm" id="creditsRefreshBtn" title="需要客户端带调试端口运行">刷新余额</button>
+          </div>
         </div>
         <div class="account-grid" id="allAccounts"></div>
       </section>
@@ -135,6 +145,22 @@
         <div class="card">
           <h2>历史记录</h2>
           <div id="historyList" class="history"></div>
+        </div>
+      </section>
+
+      <!-- 账本 -->
+      <section class="tab-page" data-page="ledger" hidden>
+        <div class="card">
+          <div class="section-head tight">
+            <div>
+              <h2>积分余额日记</h2>
+              <p class="muted small">每次签到后自动读取左下角头像面板的「积分余额」，按账号、按天记录；同日多次抓取只更新当天那条。</p>
+            </div>
+            <div class="row-gap">
+              <button class="btn ghost sm" id="ledgerRefreshBtn" title="需要客户端带调试端口运行">刷新余额</button>
+            </div>
+          </div>
+          <div id="ledgerList" class="table-wrap"></div>
         </div>
       </section>
 
@@ -179,6 +205,6 @@
   <div id="toast" class="toast"></div>
   <div id="modalRoot"></div>
 
-  <script src="/app.js?v=20261127"></script>
+  <script src="/app.js?v=20261204"></script>
 </body>
 </html>

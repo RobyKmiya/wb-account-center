@@ -15,6 +15,8 @@
 | 账号快照 | 完整保存登录态（含身份文件、Cookie、插件状态等 11 个路径） |
 | 一键切换 | 退出客户端 → 恢复快照 → 启动，切换后真正换号 |
 | 批量签到 | 自动遍历所有账号，逐个「切号 → 带调试端口启动 → 点击签到」 |
+| 积分余额 | 签到后从客户端左下角头像面板读取「积分余额」（如 1,762.85），与额度分开记录 |
+| 每日账本 | 按账号、按天记录余额与较前一日的变化，面板「账本」页可查 |
 | 备份保护 | 每次切换前自动完整备份为 `_prev`，误切可恢复 |
 | 今日状态 | 每个账号今日是否已签、最后执行时间 |
 | 历史记录 | 按天保留最近 60 天签到结果 |
@@ -81,7 +83,11 @@ cp config.example.json config.json
 
 ### 启动
 
-推荐双击 **`start-hidden.vbs`**：无窗口后台运行，且进程独立于 WorkBuddy，切换账号时不会被一起关掉。
+桌面增加了带自定义图标的快捷方式 **`WorkBuddy Account Center.lnk`**（指向原来的 `WorkBuddy-Account-Center.cmd`，图标在 `assets/wb-account-center.ico`）。Windows 不允许给 `.cmd` 文件本身单独设图标，所以用快捷方式承载；原 `.cmd` 保持幂等启动逻辑不变。图标可用 `python scripts/make-icon.py` 重新生成。
+
+也可直接从 GitHub Releases 下载单文件 **`WbAccountCenter.exe`**（内嵌面板页面与图标，无需安装 Node）。双击即启动面板并打开浏览器；账本、配置和日志会写在 exe 同级的 `data/`，账号快照仍用 `~/.workbuddy-accounts`。
+
+本地源码方式推荐双击 **`start-hidden.vbs`**：无窗口后台运行，且进程独立于 WorkBuddy，切换账号时不会被一起关掉。
 
 也可以：
 
@@ -124,6 +130,22 @@ install-autostart.cmd --remove
 
 > 签到期间客户端会反复重启，请勿手动操作。结束后默认恢复到开始前的账号。
 
+### 积分余额与每日账本
+
+每次签到（或点「刷新余额」）时，脚本会在客户端已带目标账号登录态的窗口里，用 CDP 点开左下角头像，读取面板第二大块的「积分余额」，然后：
+
+- 写入 `data/credits-state.json`：`points` / `pointsRaw` / `pointsSource`，与原有的额度、到期时间并存；
+- 写入 `data/credits-ledger.json`：按 `日期 → 账号` 记一笔，包含当日首次余额、最新余额、较前一日变化、剩余额度与抓取时间；同一天重复抓取只更新当天那条；最多保留 60 天。
+
+面板「账本」页按日期倒序展示每个账号的余额与增减（增加红色、减少绿色）。手动刷新可传端口与账号名：
+
+```bash
+curl -s -X POST http://127.0.0.1:5301/api/credits/refresh \
+  -H "Content-Type: application/json" -d '{"port":9403,"name":"2566"}'
+```
+
+> 积分余额来自界面文本，不是账单接口；不读取、不保存 cookie / token。若客户端没有带调试端口启动，刷新会明确报错。
+
 ---
 
 ## ⚙️ 配置
@@ -136,9 +158,11 @@ install-autostart.cmd --remove
 | `workbuddy.dataDir` | `~/.workbuddy` | 客户端数据目录 |
 | `workbuddy.vaultDir` | `~/.workbuddy-accounts` | 快照存放目录 |
 | `server.port` | `5301` | 面板端口（仅监听 127.0.0.1） |
-| `checkin.debugPort` | `9222` | CDP 调试端口 |
-| `checkin.renderWaitMs` | `10000` | 启动后等待页面渲染的时间 |
-| `checkin.portWaitMs` | `60000` | 等待调试端口就绪的上限 |
+| `checkin.debugPort` | `9222` | CDP 调试端口的兜底值（默认不直接用） |
+| `checkin.dynamicPort` | `true` | 每次拉起客户端都挑一个空闲端口，避免固定端口被上一次的残留套接字占住 |
+| `checkin.renderWaitMs` | `14000` | 启动后等待页面渲染的时间（实测冷启动 12~14 秒才可交互） |
+| `checkin.portWaitMs` | `120000` | 等待调试端口+页面就绪的上限 |
+| `checkin.attempts` | `2` | 单个账号失败（端口/页面没起来、结果未确认）时自动重试的总次数 |
 | `checkin.restoreAfterRun` | `true` | 批量签到后是否恢复原账号 |
 
 也支持环境变量覆盖：`WB_EXE`、`WBAC_PORT`、`WBAC_VAULT`、`WBAC_CONFIG`。
@@ -191,6 +215,16 @@ npm run checkin:status   # 查看今日状态
 **签到提示端口未就绪 / 单实例锁？**
 客户端已在运行且没带调试端口。先完全退出，再让脚本带端口启动。
 
+**前几个账号失败，后面成功？**
+先看 `~/.workbuddy/logs/update/update-*.log` 里有没有
+`[early-silent-startup-update] ready update restored before window, quitting to install`。
+有的话就是自动更新劫持：客户端在开窗前就退出装更新，调试端口能应答但页面从未创建，签到必然连不上。
+同时 `logs/installer.log` 常伴有一句
+`ERROR process still running after silent taskkill; aborting silent install (Issue #162127)`——
+被强制结束的客户端留下了结束不掉的残留壳，安装器就拒绝安装，于是这个更新会一直「准备好」、下次启动再劫持一次。
+处理：重启一次机器清掉残留壳，手动跑一遍 `%TEMP%\workbuddy-update-*\` 里的安装包；连续两次安装失败后客户端会自己熔断冷却（`~/.workbuddy/app/win-install-failure.json`），期间不再自杀式更新。
+当前版本另有兜底：每次拉起换空闲端口、按「有没有页面」而不只是「端口通不通」判断就绪、失败自动重试一次。
+
 **每个账号都报「无法完全退出 WorkBuddy」？**
 任务管理器里可能有一个没有路径、没有命令行、结束不掉的 `WorkBuddy.exe` 残留进程（系统没回收的壳）。它不代表客户端在运行。当前版本会自动识别并忽略这类进程，切号不再被它卡住；如果仍失败，先看日志里有没有「忽略 N 个无法结束的残留进程」这一行。
 
@@ -211,15 +245,22 @@ wb-account-center/
 │  ├─ accounts.mjs      快照 / 切换 / 身份读取
 │  ├─ checkin.mjs       多账号签到编排
 │  ├─ cli-checkin.mjs   命令行入口（计划任务）
+│  ├─ credits.mjs       额度抓取 + 头像面板积分余额 + 每日账本
 │  └─ paths.mjs         配置与路径
 ├─ scripts/
 │  ├─ signin.mjs            CDP 签到脚本
 │  ├─ action-worker.mjs     独立的切号/捕获/退出工作进程
+│  ├─ credits-probe.mjs     手动抓一次额度/余额
+│  ├─ make-icon.py          生成 ICO / PNG 图标
+│  ├─ make-shortcut.py      生成带图标的桌面快捷方式
 │  └─ install-autostart.mjs 开机自启安装器
 ├─ public/
 │  ├─ index.html
 │  ├─ styles.css
-│  └─ app.js
+│  ├─ app.js
+│  ├─ icon.svg / icon.png   面板图标
+├─ assets/
+│  └─ wb-account-center.ico 桌面快捷方式图标
 ├─ start-hidden.vbs     后台静默启动（推荐）
 ├─ start.cmd            Windows 一键启动（带控制台）
 ├─ install-autostart.cmd 安装开机自启

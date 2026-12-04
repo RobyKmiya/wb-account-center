@@ -21,6 +21,18 @@ import {
 } from './paths.mjs';
 import * as acc from './accounts.mjs';
 import * as checkin from './checkin.mjs';
+import * as credits from './credits.mjs';
+
+// 单文件 exe（Node SEA）把 public/ 内嵌进二进制；dev 模式下这里只是个空壳。
+const sea = await import('node:sea').catch(() => null);
+const assetOf = (key) => {
+  if (!sea?.isSea?.() || !sea?.getAsset) return null;
+  try {
+    return sea.getAsset(key) || null;
+  } catch {
+    return null;
+  }
+};
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -163,7 +175,11 @@ function fmtSize(n) {
 }
 
 async function buildAccounts() {
-  const [list, status] = await Promise.all([acc.listSnapshots(), acc.getStatus()]);
+  const [list, status, creditsState] = await Promise.all([
+    acc.listSnapshots(),
+    acc.getStatus(),
+    credits.readCredits(),
+  ]);
   const current = await acc.identityOf(status.dataDir, acc.AUTH_FILE);
   const recs = checkin.todayRecords();
   return list.map((s) => ({
@@ -171,6 +187,7 @@ async function buildAccounts() {
     sizeText: fmtSize(s.size),
     today: recs[s.name] || null,
     active: !!s.uid && s.uid === current.uid,
+    credits: creditsState[s.name] || null,
   }));
 }
 
@@ -180,6 +197,18 @@ async function serveStatic(req, res, pathname) {
   if (!file.startsWith(path.resolve(PUBLIC_DIR))) {
     return fail(res, 403, 'forbidden');
   }
+
+  // 打包成单文件 exe 后，页面文件在二进制里，不在磁盘上
+  const embedded = assetOf(`public/${rel}`);
+  if (embedded) {
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+    });
+    res.end(Buffer.from(embedded));
+    return;
+  }
+
   try {
     const st = await fsp.stat(file);
     if (!st.isFile()) throw new Error('not file');
@@ -227,6 +256,7 @@ const server = http.createServer(async (req, res) => {
         job: checkin.getJob(),
         config: {
           debugPort: CONFIG.checkin.debugPort,
+          dynamicPort: CONFIG.checkin.dynamicPort,
           restoreAfterRun: CONFIG.checkin.restoreAfterRun,
           serverPort: PORT,
         },
@@ -315,6 +345,41 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { lines: await todayLogTail(limit) });
     }
 
+    if (p === '/api/credits' && m === 'GET') {
+      return sendJson(res, 200, {
+        state: await credits.readCredits(),
+        file: credits.CREDITS_FILE,
+      });
+    }
+
+    if (p === '/api/ledger' && m === 'GET') {
+      const ledger = await credits.readLedger();
+      return sendJson(res, 200, {
+        today: checkin.todayKey(),
+        days: ledger.days || {},
+        file: credits.LEDGER_FILE,
+      });
+    }
+
+    if (p === '/api/credits/refresh' && m === 'POST') {
+      const body = await readBody(req);
+      const all = await credits.readCredits();
+      const latest = Object.values(all)
+        .filter((x) => x && x.port && x.name)
+        .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
+      const port = Number(body.port) || latest?.port;
+      const name = String(body.name || latest?.name || '').trim();
+      if (!port || !name) {
+        return fail(res, 409, '还没有抓到过额度数据。先跑一次签到，或让客户端带调试端口启动后手动抓取。');
+      }
+      try {
+        const info = await credits.captureFromCdp(port, name);
+        return sendJson(res, 200, { ok: true, info });
+      } catch (e) {
+        return fail(res, 409, `${e.message}（调试端口 ${port}）`);
+      }
+    }
+
     if (p === '/api/settings' && m === 'GET') {
       return sendJson(res, 200, {
         version: VERSION,
@@ -362,9 +427,11 @@ function openBrowser(url) {
 let retries = 0;
 server.on('error', (e) => {
   if (e.code !== 'EADDRINUSE') throw e;
-  if (retries < 8) {
+  // 上一个实例刚被杀时，端口常被 TIME_WAIT 占住几十秒（Windows 上直接 bind 会失败），
+  // 所以这里要等得比 8 秒久一些，否则面板重启会「看起来起不来」。
+  if (retries < 45) {
     retries++;
-    console.log(`[server] 端口 ${PORT} 暂不可用，重试 ${retries}/8 …`);
+    console.log(`[server] 端口 ${PORT} 暂不可用，重试 ${retries}/45 …`);
     setTimeout(() => server.listen(PORT, HOST), 1000);
     return;
   }

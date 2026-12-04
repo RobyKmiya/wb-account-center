@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5B5BF0"/>
+      <stop offset="1" stop-color="#9333EA"/>
+    </linearGradient>
+    <linearGradient id="coin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE19A"/>
+      <stop offset="1" stop-color="#F2B53C"/>
+    </linearGradient>
+    <clipPath id="round"><rect x="4" y="4" width="56" height="56" rx="14"/></clipPath>
+  </defs>
+  <g clip-path="url(#round)">
+    <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#bg)"/>
+    <path d="M4 32 40 4h10L4 50z" fill="#fff" opacity=".07"/>
+    <circle cx="12" cy="15" r="1.1" fill="#fff" opacity=".75"/>
+    <circle cx="53.5" cy="19.5" r=".85" fill="#fff" opacity=".75"/>
+    <text x="29" y="41" font-family="Segoe UI, Arial, sans-serif" font-size="29" font-weight="800" fill="#fff" text-anchor="middle">W</text>
+    <circle cx="45.5" cy="45.5" r="10.6" fill="#3B225E" opacity=".35"/>
+    <circle cx="45" cy="45" r="10" fill="url(#coin)" stroke="#FFF0BA" stroke-width=".7"/>
+    <circle cx="45" cy="45" r="7.7" fill="none" stroke="#E2A22E" stroke-width=".5" opacity=".7"/>
+    <text x="45" y="49" font-family="Microsoft YaHei, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#683A0C" text-anchor="middle">¥</text>
+  </g>
+</svg>

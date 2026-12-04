@@ -1,0 +1,14 @@
+{
+  "main": "dist/server.bundle.mjs",
+  "output": "dist/sea-prep.blob",
+  "disableExperimentalSEAWarning": true,
+  "useSnapshot": false,
+  "useCodeCache": true,
+  "assets": {
+    "public/index.html": "public/index.html",
+    "public/styles.css": "public/styles.css",
+    "public/app.js": "public/app.js",
+    "public/icon.svg": "public/icon.svg",
+    "public/icon.png": "public/icon.png"
+  }
+}

@@ -4,6 +4,9 @@ config.json
 *.tgz
 *.log
 
+# 构建产物（云端构建，本地不留）
+dist/
+
 # 依赖
 node_modules/
 

@@ -7,9 +7,13 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// 单文件 exe（Node SEA）里 import.meta.url 不是普通文件路径，不能用它算根目录。
+// 打包后 process.execPath 就是 exe 本身，数据目录固定放在 exe 同级的 data/。
+const EXEC_DIR = path.dirname(process.execPath);
+const PACKAGED = path.basename(process.execPath).toLowerCase() !== 'node.exe';
+const devDir = PACKAGED ? '' : path.dirname(fileURLToPath(import.meta.url));
 
-export const ROOT = path.resolve(__dirname, '..');
+export const ROOT = PACKAGED ? EXEC_DIR : path.resolve(devDir, '..');
 export const PUBLIC_DIR = path.join(ROOT, 'public');
 export const DATA_DIR = path.join(ROOT, 'data');
 export const LOG_DIR = path.join(DATA_DIR, 'logs');
@@ -26,9 +30,16 @@ const DEFAULTS = {
     port: 5301,
   },
   checkin: {
+    // debugPort 现在只是「兜底端口」：默认每次拉起都换一个空闲端口，
+    // 避免固定 9222 被上一个实例刚结束的套接字（TIME_WAIT / 残留句柄）占住。
     debugPort: 9222,
-    renderWaitMs: 10000,
-    portWaitMs: 60000,
+    dynamicPort: true,
+    // 实测冷启动 12~14 秒才可交互，10 秒偏紧
+    renderWaitMs: 14000,
+    // 端口等待放宽：杀进程 + 切号 + 冷启动叠在一起时 60 秒不够用
+    portWaitMs: 120000,
+    // 单个账号失败（含端口/页面没起来）自动重试的次数
+    attempts: 2,
     restoreAfterRun: true,
   },
 };

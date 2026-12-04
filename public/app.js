@@ -19,6 +19,7 @@ const state = {
   accounts: [],
   job: null,
   history: null,
+  ledger: null,
   fileLogs: [],
   tab: 'overview',
 };
@@ -45,6 +46,37 @@ function fmtDate(iso) {
   const d = new Date(iso);
   const p = (n) => String(n).padStart(2, '0');
   return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function fmtPoints(n) {
+  return Number(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+const hasPoints = (c) =>
+  !!c && c.points !== null && c.points !== undefined && Number.isFinite(Number(c.points));
+
+function fmtCredits(a) {
+  const c = a?.credits;
+  if (!c || (!c.hasData && !hasPoints(c))) {
+    return '<div class="acc-credits pending">积分余额 / 额度：签到后自动抓取</div>';
+  }
+  const parts = [];
+  if (hasPoints(c)) {
+    parts.push(`<span>积分余额 <b class="points">${fmtPoints(c.points)}</b></span>`);
+  }
+  if (c.hasData) {
+    const left = Number(c.left) || 0;
+    const total = Number(c.total) || 0;
+    parts.push(`<span>额度 <b>${left.toLocaleString()}</b>${total ? ` / ${total.toLocaleString()}` : ''}</span>`);
+    const exp = c.expireAt ? new Date(c.expireAt) : null;
+    const expText = exp && !Number.isNaN(exp.getTime())
+      ? `${exp.getFullYear()}-${String(exp.getMonth() + 1).padStart(2, '0')}-${String(exp.getDate()).padStart(2, '0')}`
+      : '未设置';
+    parts.push(`<span>到期 <b>${esc(expText)}</b></span>`);
+  }
+  const upd = c.updatedAt ? fmtDate(c.updatedAt) : '';
+  if (upd) parts.push(`<span>${esc(upd)} 更新</span>`);
+  return `<div class="acc-credits">${parts.join('<span class="sep">·</span>')}</div>`;
 }
 
 function badgeClass(s) {
@@ -146,7 +178,23 @@ function renderStatus() {
   $('#statDone').textContent = `${done}/${accounts.length}`;
   $('#statDoneHint').textContent = done === accounts.length && accounts.length ? '今日全部完成' : '等待签到';
   $('#statRunning').textContent = s.running ? '运行中' : '已退出';
-  $('#statPort').textContent = s.config?.debugPort ?? '—';
+  $('#statPort').textContent =
+    s.config?.dynamicPort === false ? String(s.config?.debugPort ?? '—') : '自动分配';
+
+  const withPoints = accounts.filter((a) => hasPoints(a.credits));
+  const withQuota = accounts.filter((a) => a.credits?.hasData);
+  if (withPoints.length) {
+    const sum = withPoints.reduce((n, a) => n + Number(a.credits.points), 0);
+    $('#statCredits').textContent = fmtPoints(sum);
+    $('#statCreditsHint').textContent = `${withPoints.length}/${accounts.length} 个账号 · 签到后更新`;
+  } else if (withQuota.length) {
+    const sum = withQuota.reduce((n, a) => n + (Number(a.credits.left) || 0), 0);
+    $('#statCredits').textContent = sum.toLocaleString();
+    $('#statCreditsHint').textContent = `${withQuota.length}/${accounts.length} 个账号 · 额度（非积分余额）`;
+  } else {
+    $('#statCredits').textContent = '—';
+    $('#statCreditsHint').textContent = '签到后自动抓取';
+  }
 
   const btn = $('#launchBtn');
   if (s.running) {
@@ -178,6 +226,7 @@ function accountCard(a) {
       <span>${esc(fmtDate(a.mtime))}</span>
       ${a.isBackup ? '<span class="pill backup">备份</span>' : ''}
     </div>
+    ${fmtCredits(a)}
     <div class="acc-actions">
       <button class="btn sm" data-act="switch">切换</button>
       <button class="btn sm ghost" data-act="checkin" ${a.isBackup ? 'disabled' : ''}>签到</button>
@@ -316,6 +365,51 @@ function renderHistory() {
     .join('');
 }
 
+function renderLedger() {
+  const box = $('#ledgerList');
+  if (!box) return;
+  const days = state.ledger?.days || {};
+  const dates = Object.keys(days).sort().reverse();
+  if (!dates.length) {
+    box.innerHTML = emptyBox('还没有积分余额记录。跑一次签到后会自动按账号、按天记下来。');
+    return;
+  }
+  const histories = state.history?.history || [];
+  const statusOf = (date, name) => histories.find((h) => h.date === date)?.accounts?.[name];
+
+  box.innerHTML = dates
+    .slice(0, 30)
+    .map((date) => {
+      const rows = Object.entries(days[date] || {})
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, r]) => {
+          const delta = Number.isFinite(Number(r.delta)) ? Number(r.delta) : null;
+          const deltaText = delta === null ? '—' : `${delta > 0 ? '+' : ''}${fmtPoints(delta)}`;
+          const cls = delta === null ? '' : delta > 0 ? 'up' : delta < 0 ? 'down' : '';
+          const st = statusOf(date, name);
+          return `<tr>
+            <td><strong>${esc(r.name || name)}</strong></td>
+            <td>${st ? `<span class="badge ${badgeClass(st.status)}">${LABELS[st.status] || st.status}</span>` : '<span class="badge muted">未签到</span>'}</td>
+            <td class="right">${Number.isFinite(Number(r.firstBalance)) ? fmtPoints(r.firstBalance) : '—'}</td>
+            <td class="right"><strong>${hasPoints(r) ? fmtPoints(r.balance) : '—'}</strong></td>
+            <td class="right"><span class="delta ${cls}">${deltaText}</span></td>
+            <td class="right">${Number.isFinite(Number(r.left)) ? Number(r.left).toLocaleString() : '—'}</td>
+            <td class="muted">${fmtDate(r.at)}</td>
+          </tr>`;
+        })
+        .join('');
+      const count = Object.keys(days[date] || {}).length;
+      return `<div class="ledger-day">
+        <div class="ledger-day-head">${esc(date)} <span class="muted small">${count} 个账号</span></div>
+        <table class="tbl">
+          <thead><tr><th>账号</th><th>签到</th><th class="right">当日首次</th><th class="right">最新余额</th><th class="right">较前一日</th><th class="right">剩余额度</th><th>更新</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+    })
+    .join('');
+}
+
 function renderSettings() {
   const s = state.settings;
   if (!s) return;
@@ -327,7 +421,7 @@ function renderSettings() {
     ['客户端存在', s.exeExists ? '是' : '否'],
     ['账号目录', s.vaultDir],
     ['服务地址', `${s.host}:${s.port}`],
-    ['调试端口', s.checkin?.debugPort],
+    ['调试端口', s.checkin?.dynamicPort === false ? String(s.checkin?.debugPort) : `自动分配（兜底 ${s.checkin?.debugPort}）`],
     ['签到后恢复', s.checkin?.restoreAfterRun ? '是' : '否'],
   ];
   $('#settingsTable').innerHTML = rows
@@ -345,6 +439,7 @@ function renderAll(forceAccounts = false) {
   renderJob();
   renderTodayTable();
   renderHistory();
+  renderLedger();
   renderConsole();
   renderSettings();
 }
@@ -353,16 +448,18 @@ function renderAll(forceAccounts = false) {
 
 async function refresh() {
   try {
-    const [status, accounts, job, history] = await Promise.all([
+    const [status, accounts, job, history, ledger] = await Promise.all([
       api('/api/status'),
       api('/api/accounts'),
       api('/api/job'),
       api('/api/history'),
+      api('/api/ledger'),
     ]);
     state.status = status;
     state.accounts = accounts;
     state.job = job;
     state.history = history;
+    state.ledger = ledger;
     renderAll();
   } catch (e) {
     $('#sideDot').className = 'dot off';
@@ -591,6 +688,7 @@ function setTab(tab) {
     overview: ['总览', '管理多账号登录态，一键切换与每日签到'],
     accounts: ['账号', '捕获、切换与删除账号快照'],
     checkin: ['签到', '查看今日状态与历史记录'],
+    ledger: ['账本', '每个账号的积分余额与每日变化'],
     logs: ['日志', '签到任务的实时输出'],
     settings: ['设置', '运行配置与定时任务'],
   };
@@ -628,6 +726,25 @@ function bind() {
     toast('已刷新', 'ok');
   };
   $('#launchBtn').onclick = toggleLaunch;
+  const refreshCredits = async (btn) => {
+    btn.disabled = true;
+    btn.textContent = '抓取中…';
+    try {
+      const r = await api('/api/credits/refresh', {});
+      const pts = r.info?.points !== undefined && r.info?.points !== null
+        ? ` · 积分 ${fmtPoints(r.info.points)}`
+        : '';
+      toast(`已更新「${r.info?.name || '账号'}」的余额${pts}`, 'ok');
+      await refresh();
+    } catch (e) {
+      toast(friendly(e), 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '刷新余额';
+    }
+  };
+  $('#creditsRefreshBtn').onclick = (e) => refreshCredits(e.currentTarget);
+  $('#ledgerRefreshBtn').onclick = (e) => refreshCredits(e.currentTarget);
   $('#checkinAllBtn').onclick = checkinAll;
   $('#checkinAllBtn2').onclick = checkinAll;
   $('#captureQuickBtn').onclick = () => captureFlow();

@@ -339,7 +339,9 @@ const KEY_CLAIM = ['立即领取', '立即签', '领取今日', '领取'];
 const KEY_DONE = DONE_WORDS;
 
 async function targets() {
-  const res = await fetch(`http://127.0.0.1:${PORT}/json/list`, { signal: AbortSignal.timeout(5000) });
+  // 20 秒：客户端冷启动时 DevTools 的 HTTP 线程可能还在忙，
+  // 5 秒会把它误判成「没以调试模式启动」（实测出现 "aborted due to timeout"）
+  const res = await fetch(`http://127.0.0.1:${PORT}/json/list`, { signal: AbortSignal.timeout(20000) });
   const list = await res.json();
   return list.filter(
     (t) =>
@@ -467,12 +469,24 @@ async function main() {
   log('========== WorkBuddy 自动签到开始 ==========');
   if (PROBE_ONLY) log('模式: 仅探测（不点击）');
 
-  let list;
-  try {
-    list = await targets();
-  } catch (e) {
-    log(`✗ 无法连接调试端口 ${PORT}：${e.message}`);
-    log('  说明客户端没有以调试模式启动。请运行 daily.mjs 或按 README 用快捷方式启动。');
+  let list = null;
+  let lastErr = null;
+  for (let i = 0; i < 2; i++) {
+    try {
+      list = await targets();
+      break;
+    } catch (e) {
+      lastErr = e;
+      if (i === 0) {
+        log(`连接调试端口 ${PORT} 失败（${e.message}），2 秒后重试…`);
+        await sleep(2000);
+      }
+    }
+  }
+
+  if (!list) {
+    log(`✗ 无法连接调试端口 ${PORT}：${lastErr?.message || '未知错误'}`);
+    log('  可能原因：① 客户端没有以调试模式启动；② 客户端启动后自行退出（例如在装自动更新），页面从未创建。');
     flushLog();
     process.exit(2);
   }
