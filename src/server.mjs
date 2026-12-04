@@ -28,7 +28,7 @@ import * as credits from './credits.mjs';
 // 单文件 exe（Node SEA）把 public/ 内嵌进二进制；dev 模式下这里只是个空壳。
 // 用 createRequire 同步加载，避免顶层 await —— 打包成 CJS 时顶层 await 不可用。
 const require = createRequire(
-  typeof __filename !== 'undefined' ? __filename : import.meta.url
+  typeof __filename === 'string' ? __filename : path.join(process.cwd(), '__wbc__.cjs')
 );
 const sea = (() => {
   try {

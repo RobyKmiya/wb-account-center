@@ -66,7 +66,7 @@ app/session + local_storage              ← 网页会话与本地存储
 ### 安装
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/RobyKmiya/wb-account-center.git
 cd wb-account-center
 cp config.example.json config.json
 ```
