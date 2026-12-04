@@ -22,8 +22,8 @@ jobs:
       - name: Install bundling tools
         run: npm install --no-save esbuild postject
 
-      - name: Bundle server into one ES module
-        run: npx esbuild src/server.mjs --bundle --platform=node --format=esm --target=node22 --outfile=dist/server.bundle.mjs
+      - name: Bundle server into one CommonJS module
+        run: npx esbuild src/server.mjs --bundle --platform=node --format=cjs --target=node22 --outfile=dist/server.bundle.cjs
 
       - name: Generate SEA blob
         run: node --experimental-sea-config sea-config.json

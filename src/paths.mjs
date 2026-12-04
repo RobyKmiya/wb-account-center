@@ -11,7 +11,11 @@ import { fileURLToPath } from 'node:url';
 // 打包后 process.execPath 就是 exe 本身，数据目录固定放在 exe 同级的 data/。
 const EXEC_DIR = path.dirname(process.execPath);
 const PACKAGED = path.basename(process.execPath).toLowerCase() !== 'node.exe';
-const devDir = PACKAGED ? '' : path.dirname(fileURLToPath(import.meta.url));
+const devDir = PACKAGED
+  ? ''
+  : typeof __filename !== 'undefined'
+    ? path.dirname(__filename)
+    : path.dirname(fileURLToPath(import.meta.url));
 
 export const ROOT = PACKAGED ? EXEC_DIR : path.resolve(devDir, '..');
 export const PUBLIC_DIR = path.join(ROOT, 'public');

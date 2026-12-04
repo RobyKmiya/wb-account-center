@@ -3,6 +3,7 @@
  * 只监听 127.0.0.1，不对外网暴露。
  */
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -17,6 +18,7 @@ import {
   PORT,
   HOST,
   VERSION,
+  AUTH_FILE,
   ensureDataDirs,
 } from './paths.mjs';
 import * as acc from './accounts.mjs';
@@ -24,7 +26,17 @@ import * as checkin from './checkin.mjs';
 import * as credits from './credits.mjs';
 
 // 单文件 exe（Node SEA）把 public/ 内嵌进二进制；dev 模式下这里只是个空壳。
-const sea = await import('node:sea').catch(() => null);
+// 用 createRequire 同步加载，避免顶层 await —— 打包成 CJS 时顶层 await 不可用。
+const require = createRequire(
+  typeof __filename !== 'undefined' ? __filename : import.meta.url
+);
+const sea = (() => {
+  try {
+    return require('node:sea');
+  } catch {
+    return null;
+  }
+})();
 const assetOf = (key) => {
   if (!sea?.isSea?.() || !sea?.getAsset) return null;
   try {
@@ -180,7 +192,7 @@ async function buildAccounts() {
     acc.getStatus(),
     credits.readCredits(),
   ]);
-  const current = await acc.identityOf(status.dataDir, acc.AUTH_FILE);
+  const current = await acc.identityOf(status.dataDir, AUTH_FILE);
   const recs = checkin.todayRecords();
   return list.map((s) => ({
     ...s,
@@ -245,7 +257,7 @@ const server = http.createServer(async (req, res) => {
     /* ---------- API ---------- */
     if (p === '/api/status' && m === 'GET') {
       const status = await acc.getStatus();
-      const current = await acc.identityOf(status.dataDir, acc.AUTH_FILE);
+      const current = await acc.identityOf(status.dataDir, AUTH_FILE);
       return sendJson(res, 200, {
         ...status,
         currentUid: current.uid,
@@ -440,14 +452,14 @@ server.on('error', (e) => {
 });
 
 ensureDataDirs();
-await checkin.loadState();
-
-server.listen(PORT, HOST, () => {
-  const url = `http://localhost:${PORT}`;
-  console.log('');
-  console.log('  WorkBuddy Account Center');
-  console.log(`  ${url}`);
-  console.log(`  账号目录: ${CONFIG.workbuddy.vaultDir}`);
-  console.log('');
-  openBrowser(url);
+checkin.loadState().finally(() => {
+  server.listen(PORT, HOST, () => {
+    const url = `http://localhost:${PORT}`;
+    console.log('');
+    console.log('  WorkBuddy Account Center');
+    console.log(`  ${url}`);
+    console.log(`  账号目录: ${CONFIG.workbuddy.vaultDir}`);
+    console.log('');
+    openBrowser(url);
+  });
 });

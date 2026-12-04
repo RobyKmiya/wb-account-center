@@ -1,5 +1,5 @@
 {
-  "main": "dist/server.bundle.mjs",
+  "main": "dist/server.bundle.cjs",
   "output": "dist/sea-prep.blob",
   "disableExperimentalSEAWarning": true,
   "useSnapshot": false,
