@@ -481,21 +481,54 @@ export async function readPointsFromPage(cdp, logFn = () => {}, opts = {}) {
 }
 
 /**
+ * 挑出「有账户面板」的那个页面：客户端可能同时开着主窗口 / 工作台 / 其他 webview，
+ * 左下角头像只在带 office-shell 的那一页里，随便挑第一个会白跑。
+ * 都不带就退回到第一个页面（账单接口照样能抓）。
+ */
+async function openPanelPage(port) {
+  const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
+    signal: AbortSignal.timeout(10000),
+  });
+  const targets = await res.json();
+  const pages = (Array.isArray(targets) ? targets : []).filter(
+    (t) => t.type === 'page' && t.webSocketDebuggerUrl && !/devtools|chrome-extension/i.test(t.url || '')
+  );
+  if (!pages.length) throw new Error('没有可抓额度数据的页面 target');
+
+  let fallback = null;
+  for (const t of pages.slice(0, 8)) {
+    let cdp = null;
+    try {
+      cdp = await CDP.open(t.webSocketDebuggerUrl);
+      await cdp.send('Runtime.enable');
+      const has = await cdp.eval(
+        `(() => { ${DOM_HELPERS} return !!(__q('.office-shell__account-trigger') || __q('.account-panel')); })()`
+      );
+      if (has) {
+        if (fallback) fallback.close();
+        return cdp;
+      }
+      if (!fallback) fallback = cdp;
+      else cdp.close();
+    } catch {
+      try {
+        cdp?.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  if (fallback) return fallback;
+  throw new Error('没有可抓额度数据的页面 target');
+}
+
+/**
  * 抓一次额度数据。
  * 依赖：客户端已用目标账号登录，且带 --remote-debugging-port 在运行。
  * 失败不会抛给签到主流程（调用方 catch 后只记一句日志）。
  */
 export async function captureFromCdp(port, name, logFn = () => {}, opts = {}) {
-  const listRes = await fetch(`http://127.0.0.1:${port}/json/list`, {
-    signal: AbortSignal.timeout(10000),
-  });
-  const targets = await listRes.json();
-  const page = targets.find(
-    (t) => t.type === 'page' && t.webSocketDebuggerUrl && !/devtools|chrome-extension/i.test(t.url || '')
-  );
-  if (!page) throw new Error('没有可抓额度数据的页面 target');
-
-  const cdp = await CDP.open(page.webSocketDebuggerUrl);
+  const cdp = await openPanelPage(port);
   const bodies = new Map();
   try {
     await cdp.send('Network.enable');
