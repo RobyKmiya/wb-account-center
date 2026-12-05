@@ -115,7 +115,12 @@ export const VERSION = (() => {
   try {
     return JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
   } catch {
-    return '1.0.0';
+    // 单文件 exe 里没有 package.json：用打包时注入的版本号（--define:__WBAC_VERSION__）
+    try {
+      return typeof __WBAC_VERSION__ === 'string' ? __WBAC_VERSION__ : '0.0.0';
+    } catch {
+      return '0.0.0';
+    }
   }
 })();
 

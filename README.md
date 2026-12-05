@@ -138,7 +138,9 @@ install-autostart.cmd --remove
 
 ### 积分余额与每日账本
 
-每次签到（或点「刷新余额」）时，脚本会在客户端已带目标账号登录态的窗口里，用 CDP 真实鼠标点击左下角头像（`button.office-shell__account-trigger`），等面板里的 `.account-panel__credits-number` 从「加载中」变成数字后读出来，然后：
+每次签到（或点「刷新余额」）时，脚本会在客户端已带目标账号登录态的窗口里，用 CDP 真实鼠标点击左下角头像，等 `.user-menu-popover` 里「积分余额」那一格从「加载中」变成数字后读出来，然后：
+
+> 5.11.x 的左下角弹层是 **用户菜单**（`button.user-menu-trigger` → `.user-menu-popover` → `.user-menu-billing-cell*`）；设置页里那块才是 `office-shell__account-trigger` + `.account-panel__credits-number`。两套都支持，按页面上实际出现的那个走。余额接口只在「打开菜单」时请求，所以别指望重载页面能抓到。
 
 - 写入 `data/credits-state.json`：`points` / `pointsRaw` / `pointsSource`，与原有的额度、到期时间并存；
 - 写入 `data/credits-ledger.json`：按 `日期 → 账号` 记一笔，包含当日首次余额、最新余额、较前一日变化、剩余额度与抓取时间；同一天重复抓取只更新当天那条；最多保留 60 天。

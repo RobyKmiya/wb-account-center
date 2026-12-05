@@ -65,14 +65,17 @@ function fmtCredits(a) {
     parts.push(`<span>积分余额 <b class="points">${fmtPoints(c.points)}</b></span>`);
   }
   if (c.hasData) {
-    const left = Number(c.left) || 0;
-    const total = Number(c.total) || 0;
-    parts.push(`<span>额度 <b>${left.toLocaleString()}</b>${total ? ` / ${total.toLocaleString()}` : ''}</span>`);
+    const hasQuota = c.left !== null && c.left !== undefined && Number.isFinite(Number(c.left));
+    if (hasQuota) {
+      const left = Number(c.left) || 0;
+      const total = Number(c.total) || 0;
+      parts.push(`<span>额度 <b>${left.toLocaleString()}</b>${total ? ` / ${total.toLocaleString()}` : ''}</span>`);
+    }
     const exp = c.expireAt ? new Date(c.expireAt) : null;
-    const expText = exp && !Number.isNaN(exp.getTime())
-      ? `${exp.getFullYear()}-${String(exp.getMonth() + 1).padStart(2, '0')}-${String(exp.getDate()).padStart(2, '0')}`
-      : '未设置';
-    parts.push(`<span>到期 <b>${esc(expText)}</b></span>`);
+    if (exp && !Number.isNaN(exp.getTime())) {
+      const expText = `${exp.getFullYear()}-${String(exp.getMonth() + 1).padStart(2, '0')}-${String(exp.getDate()).padStart(2, '0')}`;
+      parts.push(`<span>到期 <b>${esc(expText)}</b></span>`);
+    }
   }
   const upd = c.updatedAt ? fmtDate(c.updatedAt) : '';
   if (upd) parts.push(`<span>${esc(upd)} 更新</span>`);
@@ -436,7 +439,7 @@ function renderLedger() {
             <td class="right">${Number.isFinite(Number(r.firstBalance)) ? fmtPoints(r.firstBalance) : '—'}</td>
             <td class="right"><strong>${hasPoints(r) ? fmtPoints(r.balance) : '—'}</strong></td>
             <td class="right"><span class="delta ${cls}">${deltaText}</span></td>
-            <td class="right">${Number.isFinite(Number(r.left)) ? Number(r.left).toLocaleString() : '—'}</td>
+            <td class="right">${r.left !== null && r.left !== undefined && Number.isFinite(Number(r.left)) ? Number(r.left).toLocaleString() : '—'}</td>
             <td class="muted">${fmtDate(r.at)}</td>
           </tr>`;
         })

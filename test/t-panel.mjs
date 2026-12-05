@@ -48,6 +48,10 @@ await new Promise((r, j) => {
 const cdp = new CDP(ws);
 await cdp.send('Runtime.enable');
 
+// 保证从「菜单关闭」的初始状态开始测（上一次跑完可能留着弹层）
+await cdp.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+await new Promise((r) => setTimeout(r, 300));
+
 const logs = [];
 const t0 = Date.now();
 const got = await readPointsFromPage(cdp, (l) => logs.push(l));
@@ -61,11 +65,11 @@ const eq = (name, a, b) => {
   if (!ok) fail++;
   console.log(`${ok ? 'PASS' : 'FAIL'} ${name}: ${JSON.stringify(a)}${ok ? '' : ` (期望 ${JSON.stringify(b)})`}`);
 };
-eq('points', got?.points, 644.58);
-eq('raw', got?.pointsRaw, '644.58');
+eq('points', got?.points, 721.53);
+eq('raw', got?.pointsRaw, '721.53');
 eq('user', got?.panelUser, '159****2566');
 eq('plan', got?.panelPlan, '体验版');
-eq('expiry', got?.panelExpiry, '到期时间：2026-06-01');
+eq('expiry', got?.panelExpiry, '');
 eq('source', got?.pointsSource, 'avatar-menu');
 
 // 账号对不上时必须拒绝，不能把 A 的余额记到 B 头上
@@ -74,7 +78,7 @@ eq('mismatch->null', mismatch, null);
 
 // 同一个面板再读一次（已展开时不应该重复点开失败）
 const again = await readPointsFromPage(cdp, () => {}, { expect: '159****2566' });
-eq('re-read points', again?.points, 644.58);
+eq('re-read points', again?.points, 721.53);
 
 ws.close();
 console.log(fail ? `\n${fail} 项失败` : '\n全部通过');
