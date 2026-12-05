@@ -102,6 +102,54 @@ export async function isRunning() {
   }
 }
 
+/**
+ * 找出正在运行的客户端带了哪些调试端口。
+ * 用于「刷新余额」：面板重启过、端口变了也能找到，不必依赖上次抓取存下的端口。
+ */
+export async function findDebugPorts() {
+  if (process.platform !== 'win32') return [];
+  const script = [
+    `$all = @(Get-CimInstance Win32_Process -Filter "Name = 'WorkBuddy.exe'")`,
+    `$ports = @()`,
+    `foreach ($p in $all) { if ($p.CommandLine -match '--remote-debugging-port=(\\d+)') { $ports += $matches[1] } }`,
+    `Write-Output ('PORTS=' + (($ports | Select-Object -Unique) -join ','))`,
+  ].join('; ');
+  try {
+    const { stdout } = await run(
+      'powershell',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: 8000 }
+    );
+    return (String(stdout || '').match(/PORTS=([^\r\n]*)/)?.[1] || '')
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+  } catch {
+    return [];
+  }
+}
+
+/** 端口上真的有调试服务？（只探一下 /json/version） */
+export async function isDebugPort(port, timeoutMs = 2000) {
+  try {
+    const r = await fetch(`http://127.0.0.1:${port}/json/version`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+/** 当前活着的调试端口（进程命令行里带 --remote-debugging-port 且服务能应答） */
+export async function liveDebugPorts() {
+  const ports = await findDebugPorts();
+  const out = [];
+  for (const p of ports) if (await isDebugPort(p)) out.push(p);
+  return out;
+}
+
 async function waitDead(ms) {
   const end = Date.now() + ms;
   while (Date.now() < end) {

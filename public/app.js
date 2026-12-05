@@ -270,12 +270,13 @@ function renderJob() {
     if (lastJobRunning) {
       lastJobRunning = false;
       const results = job?.results || {};
+      const what = job?.mode === 'credits' ? '余额抓取' : '签到';
       const ok = Object.values(results).filter((v) => v === 'success' || v === 'already').length;
       const total = Object.keys(results).length;
       if (job?.status === 'canceled') {
-        toast(total ? `签到已中止：${ok}/${total} 成功` : '签到已中止', '');
+        toast(total ? `${what}已中止：${ok}/${total} 成功` : `${what}已中止`, '');
       } else {
-        toast(total ? `签到任务完成：${ok}/${total} 成功` : '签到任务已结束', ok === total ? 'ok' : '');
+        toast(total ? `${what}任务完成：${ok}/${total} 成功` : `${what}任务已结束`, ok === total ? 'ok' : '');
       }
       refresh();
     }
@@ -286,7 +287,7 @@ function renderJob() {
   const canceling = job.status === 'canceling';
   if (stopBtn) {
     stopBtn.disabled = false;
-    stopBtn.textContent = canceling ? '正在停止…' : '停止签到';
+    stopBtn.textContent = canceling ? '正在停止…' : job.mode === 'credits' ? '停止抓取' : '停止签到';
   }
 
   const dock = existing || document.createElement('div');
@@ -305,9 +306,18 @@ function renderJob() {
   const pct = job.total ? Math.round((finished / job.total) * 100) : 0;
   const logs = (job.logs || []).slice(-5);
 
+  const isCredits = job.mode === 'credits';
+  const jobTitle = canceling
+    ? '正在停止…'
+    : isCredits
+      ? '正在抓取全部账号余额'
+      : job.mode === 'all'
+        ? '正在签到全部账号'
+        : '正在签到单个账号';
+
   dock.innerHTML = `<div class="job-head">
       <div>
-        <div class="job-title">${canceling ? '正在停止签到…' : job.mode === 'all' ? '正在签到全部账号' : '正在签到单个账号'}</div>
+        <div class="job-title">${jobTitle}</div>
         <div class="job-sub">${finished}/${job.total} 完成${job.current ? ` · 当前：${esc(job.current)}` : ''}</div>
       </div>
       <div class="row-gap">
@@ -769,8 +779,26 @@ function bind() {
         : '';
       toast(`已更新「${r.info?.name || '账号'}」的余额${pts}`, 'ok');
       await refresh();
+      return;
     } catch (e) {
-      toast(friendly(e), 'err');
+      // 客户端没以调试端口运行 → 提议逐账号重启抓一遍（约 40 秒/账号）
+      if (!/调试模式|认不出当前登录/.test(e.message || '')) {
+        toast(friendly(e), 'err');
+        return;
+      }
+      const go = await confirmBox({
+        title: '需要重新抓一次余额',
+        text: '客户端现在不是调试模式，读不到左下角头像面板。可以逐个账号「退出 → 切换 → 带调试端口启动 → 读余额」，约 40 秒/账号，结束后自动恢复原账号。现在开始吗？',
+        okText: '开始抓取',
+      });
+      if (!go) return;
+      try {
+        await api('/api/credits/capture', {});
+        toast('已开始抓取余额，进度看右下角浮窗', 'ok');
+        await refresh();
+      } catch (e2) {
+        toast(friendly(e2), 'err');
+      }
     } finally {
       btn.disabled = false;
       btn.textContent = '刷新余额';

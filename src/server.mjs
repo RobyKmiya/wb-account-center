@@ -19,6 +19,7 @@ import {
   HOST,
   VERSION,
   AUTH_FILE,
+  WB_DIR,
   ensureDataDirs,
 } from './paths.mjs';
 import * as acc from './accounts.mjs';
@@ -496,17 +497,45 @@ const server = http.createServer(async (req, res) => {
       const latest = Object.values(all)
         .filter((x) => x && x.port && x.name)
         .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
-      const port = Number(body.port) || latest?.port;
-      const name = String(body.name || latest?.name || '').trim();
-      if (!port || !name) {
-        return fail(res, 409, '还没有抓到过额度数据。先跑一次签到，或让客户端带调试端口启动后手动抓取。');
+      // 端口会变（客户端每次重启都换一个）：先用存下的，探不通就从进程命令行里找活的
+      let port = Number(body.port) || latest?.port;
+      let alive = port ? await acc.isDebugPort(port) : null;
+      if (!alive) {
+        const ports = await acc.liveDebugPorts();
+        if (ports.length) {
+          port = ports[0];
+          alive = await acc.isDebugPort(port);
+        }
       }
+      if (!port || !alive) {
+        return fail(
+          res,
+          409,
+          '客户端当前不是以调试模式运行的，读不到余额面板。点「抓取全部余额」会自动逐账号重启客户端抓取。'
+        );
+      }
+      let name = String(body.name || latest?.name || '').trim();
+      if (!name) {
+        try {
+          const id = await acc.identityOf(WB_DIR);
+          const snaps = await acc.listSnapshots();
+          name = snaps.find((s) => s.uid && s.uid === id.uid && !s.isBackup)?.name || '';
+        } catch {
+          /* 认不出来就算了 */
+        }
+      }
+      if (!name) return fail(res, 409, '认不出当前登录的是哪个账号，先跑一次签到或「抓取全部余额」');
       try {
         const info = await credits.captureFromCdp(port, name);
         return sendJson(res, 200, { ok: true, info });
       } catch (e) {
         return fail(res, 409, `${e.message}（调试端口 ${port}）`);
       }
+    }
+
+    if (p === '/api/credits/capture' && m === 'POST') {
+      const job = await checkin.startCreditsOnly({});
+      return sendJson(res, 200, { ok: true, job });
     }
 
     if (p === '/api/settings' && m === 'GET') {

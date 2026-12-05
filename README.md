@@ -138,19 +138,21 @@ install-autostart.cmd --remove
 
 ### 积分余额与每日账本
 
-每次签到（或点「刷新余额」）时，脚本会在客户端已带目标账号登录态的窗口里，用 CDP 点开左下角头像，读取面板第二大块的「积分余额」，然后：
+每次签到（或点「刷新余额」）时，脚本会在客户端已带目标账号登录态的窗口里，用 CDP 真实鼠标点击左下角头像（`button.office-shell__account-trigger`），等面板里的 `.account-panel__credits-number` 从「加载中」变成数字后读出来，然后：
 
 - 写入 `data/credits-state.json`：`points` / `pointsRaw` / `pointsSource`，与原有的额度、到期时间并存；
 - 写入 `data/credits-ledger.json`：按 `日期 → 账号` 记一笔，包含当日首次余额、最新余额、较前一日变化、剩余额度与抓取时间；同一天重复抓取只更新当天那条；最多保留 60 天。
 
-面板「账本」页按日期倒序展示每个账号的余额与增减（增加红色、减少绿色）。手动刷新可传端口与账号名：
+面板「账本」页按日期倒序展示每个账号的余额与增减（增加红色、减少绿色）。手动刷新可传端口与账号名（不传就自动找活着的调试端口 + 当前登录账号）：
 
 ```bash
 curl -s -X POST http://127.0.0.1:5301/api/credits/refresh \
   -H "Content-Type: application/json" -d '{"port":9403,"name":"2566"}'
 ```
 
-> 积分余额来自界面文本，不是账单接口；不读取、不保存 cookie / token。若客户端没有带调试端口启动，刷新会明确报错。
+> 积分余额来自界面文本，不是账单接口；不读取、不保存 cookie / token。面板类名（`office-shell__account-trigger` / `account-panel__credits-number`）比中文文案稳定，改版时优先改这两个选择器。
+>
+> 客户端**没带调试端口**时（比如你正常双击启动），「刷新余额」会提示并 offer 走「抓取全部余额」：逐账号退出 → 切换 → 带端口启动 → 只读余额（不签到）→ 结束后恢复原账号，约 40 秒/账号。中途同样可以点「停止」。
 
 ---
 

@@ -288,7 +288,7 @@ async function runSignin(port, logFn, signal) {
 /* ---------------- 单账号 ---------------- */
 
 async function checkInAccount(name, opts, logFn) {
-  const { debugPort, renderWaitMs, portWaitMs, dynamicPort, signal } = opts;
+  const { debugPort, renderWaitMs, portWaitMs, dynamicPort, signal, skipSignin } = opts;
   logFn(`—— 账号「${name}」——`);
   ensureLive(signal);
 
@@ -346,15 +346,29 @@ async function checkInAccount(name, opts, logFn) {
   logFn('等待页面渲染…');
   await sleepAbortable(renderWaitMs, signal);
 
-  const code = await runSignin(port, logFn, signal);
+  // 只抓余额模式：不点「领取」，直接开门读面板
+  let code;
+  if (skipSignin) {
+    logFn('本次只抓余额，跳过签到…');
+    code = 4;
+  } else {
+    code = await runSignin(port, logFn, signal);
+  }
 
   // 额度/到期时间：借用同一个调试端口和该账号的实时登录态旁路抓一次，
   // 失败不影响签到结果（快照里的旧 cookie 会 401，不能拿来当数据源）
   if (code === 0 || code === 4) {
     try {
-      await captureFromCdp(port, name, logFn);
+      const info = await captureFromCdp(port, name, logFn, {
+        // 只有当昵称长得跟面板一样（159****2566）时才核对，避免误判成「串号」
+        expect: /^\d{3}\*{4}\d{4}$/.test(String(ident.nickname || '')) ? ident.nickname : '',
+      });
+      if (skipSignin) {
+        return info && info.points !== null && info.points !== undefined ? 'success' : 'unconfirmed';
+      }
     } catch (e) {
       logFn(`  ⚠ 额度抓取失败：${e.message}`);
+      if (skipSignin) return 'failed';
     }
   }
 
@@ -378,7 +392,12 @@ async function runSequence(names, opts, logFn, setResult) {
   const snaps = await acc.listSnapshots();
   const original = snaps.find((s) => s.uid && s.uid === current.uid && !s.isBackup);
 
-  logFn(`开始签到 ${names.length} 个账号${original ? `，结束后恢复到「${original.name}」` : ''}`);
+  const skipSignin = !!opts.skipSignin;
+  logFn(
+    `${skipSignin ? '开始抓取' : '开始签到'} ${names.length} 个账号${
+      original ? `，结束后恢复到「${original.name}」` : ''
+    }`
+  );
 
   let canceled = false;
   let lastTouched = null;
@@ -401,7 +420,7 @@ async function runSequence(names, opts, logFn, setResult) {
         try {
           status = await checkInAccount(
             name,
-            { debugPort, dynamicPort, renderWaitMs, portWaitMs, signal },
+            { debugPort, dynamicPort, renderWaitMs, portWaitMs, signal, skipSignin },
             logFn
           );
           // 明确失败/待确认算「可重试」，成功和已领过不再折腾
@@ -422,12 +441,12 @@ async function runSequence(names, opts, logFn, setResult) {
 
       if (status) {
         setResult(name, status);
-        await record(name, status);
+        if (!skipSignin) await record(name, status);
         logFn(`✓「${name}」结果：${LABELS[status] || status}`);
       } else {
         const msg = lastError?.message || '签到未成功（页面未确认）';
         setResult(name, 'failed');
-        await record(name, 'failed', msg);
+        if (!skipSignin) await record(name, 'failed', msg);
         logFn(`✗「${name}」失败：${msg}`);
       }
     }
@@ -503,6 +522,34 @@ export async function startOne(name, opts = {}) {
   };
 
   runSequence([name], { ...opts, restore: false }, logFn, setResult)
+    .catch((e) => {
+      pushJobLog(`✗ 任务异常：${e.message}`);
+    })
+    .finally(() => {
+      job.running = false;
+      job.status = job.cancelRequested ? 'canceled' : 'done';
+      job.finishedAt = new Date().toISOString();
+      job.current = null;
+      jobAbort = null;
+    });
+
+  return job;
+}
+
+/** 只抓余额（不签到）：逐账号切号 → 带端口启动 → 读头像面板 → 恢复原账号 */
+export async function startCreditsOnly(opts = {}) {
+  if (job.running) throw new Error('已有任务在运行，请先「停止」或等待完成');
+  const snaps = await acc.listSnapshots();
+  const names = snaps.filter((s) => opts.includeBackup || !s.isBackup).map((s) => s.name);
+  if (!names.length) throw new Error('没有可抓取余额的账号（备份账号默认跳过）');
+
+  newJob('credits', names);
+  const logFn = (l) => pushJobLog(l);
+  const setResult = (n, s) => {
+    job.results[n] = s;
+  };
+
+  runSequence(names, { ...opts, skipSignin: true }, logFn, setResult)
     .catch((e) => {
       pushJobLog(`✗ 任务异常：${e.message}`);
     })

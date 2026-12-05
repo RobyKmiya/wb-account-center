@@ -266,10 +266,17 @@ function kindOf(url = '') {
   return null;
 }
 
-/* ---------------- 头像面板：积分余额 ---------------- */
+/* ---------------- 左下角头像面板：积分余额 ---------------- */
 
-// 和签到脚本一样，面板内容藏在 shadow DOM 里，必须逐层穿透；这里只读取
-// 可见文本、点一下左下角头像，不接触 cookie / token / 任何私有接口。
+/**
+ * 面板的 DOM 是真机抓下来的稳定类名，不靠中文文案（文案随语言/版本变）：
+ *   触发器  button.office-shell__account-trigger   （a11y 上是「账户」，展开时 aria-expanded=true）
+ *   面板    .account-panel
+ *   余额    .account-panel__credits-number         （文本就是 644.58；加载/失败时带 --loading/--failed 修饰）
+ *   账号    .account-panel__username-text
+ *   套餐    .account-panel__edition-label / .account-panel__edition-expiry
+ * 客户端用 shadow DOM，所以要逐层穿透后再 querySelector。
+ */
 const DOM_HELPERS = `
   const __roots = () => {
     const out = [document];
@@ -290,114 +297,187 @@ const DOM_HELPERS = `
     const s = getComputedStyle(el);
     return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.1;
   };
+  const __q = (sel) => {
+    for (const root of __roots()) {
+      let el = null;
+      try { el = root.querySelector(sel); } catch { el = null; }
+      if (el && __vis(el)) return el;
+    }
+    return null;
+  };
+  const __num = (txt) => {
+    const m = String(txt || '').replace(/\\u00a0/g, ' ').match(/-?\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|-?\\d+(?:\\.\\d+)?/);
+    if (!m) return null;
+    const n = Number(m[0].replace(/,/g, ''));
+    return Number.isFinite(n) ? { raw: m[0].replace(/\\s/g, ''), value: n } : null;
+  };
 `;
 
-// 找「积分余额」文字，再从它所在的同一小块里取紧跟其后的数字（1,762.85）。
-// 先试最短祖先，避免误抓整页里其他数字。
-const READ_POINTS_EXPR = `(() => {
+// 读面板：优先类名；万一改版了再用「积分余额」文字兜底
+const READ_PANEL_EXPR = `(() => {
   ${DOM_HELPERS}
-  const LABEL = '积分余额';
-  const RE = /(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?/;
-  const found = [];
-  for (const root of __roots()) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => ((n.nodeValue || '').trim().includes(LABEL) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT)
-    });
-    let n;
-    while ((n = walker.nextNode())) {
-      let el = n.parentElement;
-      for (let depth = 0; el && depth < 5; depth++, el = el.parentElement) {
-        const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-        if (!txt || txt.length > 240) continue;
-        const idx = txt.indexOf(LABEL);
-        if (idx < 0) continue;
-        const m = txt.slice(idx + LABEL.length).match(RE);
-        if (!m) continue;
-        const value = Number(m[0].replace(/,/g, ''));
-        if (!Number.isFinite(value)) continue;
-        found.push({ raw: m[0], value, depth, text: txt.slice(0, 140) });
-        break;
+  const numEl = __q('.account-panel__credits-number');
+  const hit = numEl ? __num(numEl.textContent) : null;
+  const cls = numEl ? String(numEl.className || '') : '';
+  let state = 'none';
+  if (numEl) {
+    if (/--loading/i.test(cls)) state = 'loading';
+    else if (/--failed/i.test(cls)) state = 'failed';
+    else if (hit) state = 'ok';
+    else if (/无限制|unlimited/i.test(numEl.textContent || '')) state = 'unlimited';
+    else state = 'unknown';
+  }
+
+  // 兜底：按文字找（老版本类名不同时还能用）
+  let textHit = null;
+  if (!hit && state !== 'unlimited') {
+    const LABEL = '积分余额';
+    for (const root of __roots()) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode: (n) => ((n.nodeValue || '').indexOf(LABEL) >= 0 ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT)
+      });
+      let n;
+      while ((n = walker.nextNode())) {
+        let el = n.parentElement;
+        for (let depth = 0; el && depth < 5; depth++, el = el.parentElement) {
+          const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (!txt || txt.length > 240) continue;
+          const idx = txt.indexOf(LABEL);
+          if (idx < 0) continue;
+          const got = __num(txt.slice(idx + LABEL.length));
+          if (got) textHit = { ...got, depth };
+          break;
+        }
+        if (textHit) break;
       }
+      if (textHit) break;
     }
   }
-  found.sort((a, b) => a.depth - b.depth || b.value - a.value);
-  return found[0] || null;
+
+  return {
+    panel: !!__q('.account-panel'),
+    state,
+    points: hit ? hit.value : textHit ? textHit.value : null,
+    raw: hit ? hit.raw : textHit ? textHit.raw : '',
+    source: hit ? 'panel' : textHit ? 'panel-text' : '',
+    user: (__q('.account-panel__username-text') || __q('.account-panel__username') || { textContent: '' }).textContent.trim(),
+    plan: (__q('.account-panel__edition-label') || { textContent: '' }).textContent.trim(),
+    expiry: (__q('.account-panel__edition-expiry') || { textContent: '' }).textContent.trim(),
+    hint: (__q('.account-panel__credits-hint') || { textContent: '' }).textContent.trim(),
+  };
 })()`;
 
-// 左下角头像：小尺寸 + 靠下靠左优先，和 signin.mjs 的头像兜底同一套选择器。
-const CLICK_AVATAR_EXPR = `(() => {
+// 左下角头像：优先官方类名，其次按「小尺寸 + 靠下靠左」兜底
+const FIND_TRIGGER_EXPR = `(() => {
   ${DOM_HELPERS}
-  const sels = ['[class*="avatar" i]', '[id*="avatar" i]', '[aria-label*="头像"]',
-    '[title*="头像"]', '[aria-label*="账户"]', '[aria-label*="账号"]'];
+  const fixed = ['.office-shell__account-trigger', '.office-shell__account-trigger-wrapper button', '.office-shell__account button'];
+  for (const sel of fixed) {
+    const el = __q(sel);
+    if (!el) continue;
+    const r = el.getBoundingClientRect();
+    return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2),
+      expanded: el.getAttribute('aria-expanded'), label: el.getAttribute('aria-label') || '', by: sel };
+  }
   const cands = [];
-  for (const s of sels) {
+  const loose = ['[class*="account-trigger" i]', '[class*="avatar" i]', '[aria-label*="头像"]', '[aria-label*="账户"]', '[aria-label*="账号"]'];
+  for (const sel of loose) {
     for (const root of __roots()) {
-      for (const el of root.querySelectorAll(s)) {
+      for (const el of root.querySelectorAll(sel)) {
         if (!__vis(el)) continue;
         const r = el.getBoundingClientRect();
-        if (r.width > 120 || r.height > 120) continue;
-        const score = (r.top > innerHeight * 0.45 ? 0 : 2) + (r.left < innerWidth * 0.45 ? 0 : 1);
+        if (r.width > 160 || r.height > 160) continue;
+        const score = (r.top > innerHeight * 0.5 ? 0 : 2) + (r.left < innerWidth * 0.5 ? 0 : 1);
         cands.push({ el, score, area: r.width * r.height });
       }
     }
   }
   cands.sort((a, b) => a.score - b.score || a.area - b.area);
   const c = cands[0];
-  if (!c) return { ok: false, reason: 'no-avatar' };
+  if (!c) return { ok: false, reason: 'no-trigger' };
   const r = c.el.getBoundingClientRect();
-  const cx = r.left + r.width / 2;
-  const cy = r.top + r.height / 2;
-  const fire = (type, Ctor) =>
-    c.el.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true, view: window, clientX: cx, clientY: cy }));
-  try {
-    fire('pointerdown', PointerEvent);
-    fire('mousedown', MouseEvent);
-    fire('pointerup', PointerEvent);
-    fire('mouseup', MouseEvent);
-    if (typeof c.el.click === 'function') c.el.click();
-    else fire('click', MouseEvent);
-  } catch (e) {
-    return { ok: false, reason: e.message };
-  }
-  return { ok: true, x: Math.round(cx), y: Math.round(cy) };
+  return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), expanded: null, label: '', by: 'heuristic' };
 })()`;
 
-/**
- * 从客户端界面读取积分余额。面板若未展开，先点左下角头像再读。
- * 读不到时返回 null（不抛错），不影响签到与额度抓取。
- */
-export async function readPointsFromPage(cdp, logFn = () => {}) {
-  let hit = await cdp.eval(READ_POINTS_EXPR);
-  if (hit) return { points: hit.value, pointsRaw: hit.raw, pointsSource: 'panel' };
+/** 真实鼠标点击（Input 域，比 el.click() 更像用户；Radix 的受控 trigger 只认这个） */
+async function clickAt(cdp, x, y) {
+  const common = { x, y, button: 'left', clickCount: 1, modifiers: 0 };
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none', buttons: 0 }).catch(() => {});
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...common, buttons: 1 }).catch(() => {});
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...common, buttons: 0 }).catch(() => {});
+}
 
-  const av = await cdp.eval(CLICK_AVATAR_EXPR);
-  if (!av?.ok) {
-    logFn(`  ⚠ 未找到左下角头像（${av?.reason || '未知原因'}）`);
-    return null;
-  }
-  await sleep(900);
-  hit = await cdp.eval(READ_POINTS_EXPR);
-  if (!hit) {
-    await sleep(1200);
-    hit = await cdp.eval(READ_POINTS_EXPR);
-  }
-  if (!hit) {
-    logFn('  ⚠ 头像面板已打开，但未读到「积分余额」');
-    return null;
-  }
-  // 读完就收起菜单，避免残留弹层挡住后续操作
+async function pressEscape(cdp) {
   for (const type of ['keyDown', 'keyUp']) {
     await cdp
-      .send('Input.dispatchKeyEvent', {
-        type,
-        key: 'Escape',
-        code: 'Escape',
-        windowsVirtualKeyCode: 27,
-        nativeVirtualKeyCode: 27,
-      })
+      .send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 })
       .catch(() => {});
   }
-  return { points: hit.value, pointsRaw: hit.raw, pointsSource: 'avatar-menu' };
+}
+
+/**
+ * 从客户端界面读取积分余额（左下角头像 → 面板「积分余额」）。
+ * 读不到返回 null，不抛错，不影响签到与额度抓取。
+ *
+ * @param {object} opts.expect 期望的账号显示名（昵称/掩码手机号），仅用于核对，不一致只记日志
+ */
+export async function readPointsFromPage(cdp, logFn = () => {}, opts = {}) {
+  let hit = await cdp.eval(READ_PANEL_EXPR);
+  if (hit?.state === 'ok' && hit.points !== null) return finish(hit, 'panel');
+
+  // 面板没开：点左下角头像
+  const trig = await cdp.eval(FIND_TRIGGER_EXPR);
+  if (!trig?.ok) {
+    logFn(`  ⚠ 未找到左下角头像（${trig?.reason || '未知原因'}）`);
+    return null;
+  }
+  if (trig.expanded === 'true' && hit?.panel) {
+    // 已经展开却没读到数字，说明是「加载中/失败」，多等一会就好
+    logFn('  · 头像面板已展开但余额还没出来，等待…');
+  } else {
+    await clickAt(cdp, trig.x, trig.y);
+  }
+
+  const deadline = Date.now() + 15000;
+  let last = hit;
+  while (Date.now() < deadline) {
+    await sleep(400);
+    last = await cdp.eval(READ_PANEL_EXPR);
+    if (last?.state === 'ok' && last.points !== null) {
+      const r = finish(last, 'avatar-menu');
+      if (!r) return null;
+      await pressEscape(cdp);
+      return r;
+    }
+    if (last?.state === 'failed') {
+      // 面板自己就说「获取失败」：再等也没用，早点收手
+      logFn('  ⚠ 面板显示「获取失败」（客户端自己没拿到积分，多半是登录态/网络问题）');
+      break;
+    }
+  }
+  await pressEscape(cdp);
+  if (!last?.panel) logFn('  ⚠ 点头像后没出现账户面板');
+  else if (last?.state === 'loading') logFn('  ⚠ 账户面板一直停在「加载中」');
+  else logFn(`  ⚠ 账户面板已打开，但没读到积分余额（state=${last?.state || 'none'}）`);
+  return null;
+
+  function finish(h, source) {
+    if (opts.expect) {
+      const want = String(opts.expect).trim();
+      const got = String(h.user || '').trim();
+      if (want && got && !(got.includes(want) || want.includes(got))) {
+        logFn(`  ⚠ 面板显示的账号是「${got}」，与预期的「${want}」不一致，本次余额不记入该账号`);
+        return null;
+      }
+    }
+    return {
+      points: h.points,
+      pointsRaw: h.raw,
+      pointsSource: source,
+      panelUser: h.user || '',
+      panelPlan: h.plan || '',
+      panelExpiry: h.expiry || '',
+    };
+  }
 }
 
 /**
@@ -405,7 +485,7 @@ export async function readPointsFromPage(cdp, logFn = () => {}) {
  * 依赖：客户端已用目标账号登录，且带 --remote-debugging-port 在运行。
  * 失败不会抛给签到主流程（调用方 catch 后只记一句日志）。
  */
-export async function captureFromCdp(port, name, logFn = () => {}) {
+export async function captureFromCdp(port, name, logFn = () => {}, opts = {}) {
   const listRes = await fetch(`http://127.0.0.1:${port}/json/list`, {
     signal: AbortSignal.timeout(10000),
   });
@@ -421,6 +501,15 @@ export async function captureFromCdp(port, name, logFn = () => {}) {
     await cdp.send('Network.enable');
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
+
+    // 先读下方头像面板的积分余额：此刻页面处在稳定状态（刚签完到），
+    // 不像重载后还要等整个壳重新渲染。读不到不影响后面的账单抓取。
+    let points = null;
+    try {
+      points = await readPointsFromPage(cdp, logFn, { expect: opts.expect });
+    } catch (e) {
+      logFn(`  ⚠ 积分余额读取失败：${e.message}`);
+    }
 
     const off = cdp.onEvent((msg) => {
       if (msg.method !== 'Network.responseReceived') return;
@@ -451,21 +540,16 @@ export async function captureFromCdp(port, name, logFn = () => {}) {
     }
     off();
 
-    // 积分余额不在账单接口里，而在左下角头像面板；用同一个 CDP 连接读一次。
-    let points = null;
-    try {
-      points = await readPointsFromPage(cdp, logFn);
-    } catch (e) {
-      logFn(`  ⚠ 积分余额读取失败：${e.message}`);
-    }
-
     if (!payloads.summary && !payloads.profile && !points) {
       throw new Error('没有抓到账单/账户响应，也没读到头像面板的积分余额');
     }
 
     const s = parseSummary(payloads.summary);
     const p = payloads.profile ? parseAccountProfile(payloads.profile) : {};
-    const expireAt = p.expireAt || parsePackageExpire(payloads.paid, payloads.free);
+    // 面板上的「套餐 / 到期」也是同一份数据，接口没抓到时用它兜底
+    const panelDate = (points?.panelExpiry || '').match(/\d{4}[-/.]\d{1,2}[-/.]\d{1,2}/);
+    const expireAt =
+      p.expireAt || parsePackageExpire(payloads.paid, payloads.free) || normalizeExpire(panelDate?.[0]);
     const info = {
       name,
       port,
@@ -473,7 +557,7 @@ export async function captureFromCdp(port, name, logFn = () => {}) {
       left: s.left,
       total: s.total,
       packages: s.packages,
-      plan: p.editionType || s.plan || (p.isPro ? 'pro' : ''),
+      plan: p.editionType || s.plan || points?.panelPlan || (p.isPro ? 'pro' : ''),
       isPro: !!p.isPro,
       expireAt,
       renewFlag: p.renewFlag ?? null,
