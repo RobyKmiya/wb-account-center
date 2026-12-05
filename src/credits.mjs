@@ -641,6 +641,14 @@ export async function captureFromCdp(port, name, logFn = () => {}, opts = {}) {
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
 
+    // 打开用户菜单本身就会发额度的请求，所以先挂监听再点，顺手把响应收下来
+    const off = cdp.onEvent((msg) => {
+      if (msg.method !== 'Network.responseReceived') return;
+      const r = msg.params?.response;
+      const kind = r && kindOf(r.url || '');
+      if (kind && r.status === 200) bodies.set(msg.params.requestId, kind);
+    });
+
     // 先读下方头像面板的积分余额：此刻页面处在稳定状态（刚签完到），
     // 不像重载后还要等整个壳重新渲染。读不到不影响后面的账单抓取。
     let points = null;
@@ -651,26 +659,7 @@ export async function captureFromCdp(port, name, logFn = () => {}, opts = {}) {
     }
 
     const payloads = { summary: null, profile: null, paid: null, free: null };
-
-    // 余额已经读到了就别再重载：重载后整个壳要重新渲染，又慢又容易抓空，
-    // 而且 5.11.x 的额度是「打开用户菜单时才请求」的，挂载阶段本来就抓不到。
-    if (!points) {
-      const off = cdp.onEvent((msg) => {
-        if (msg.method !== 'Network.responseReceived') return;
-        const r = msg.params?.response;
-        const kind = r && kindOf(r.url || '');
-        if (kind && r.status === 200) bodies.set(msg.params.requestId, kind);
-      });
-
-      // 客户端在页面挂载时就请求额度；重载一次保证能抓到完整响应
-      await cdp.send('Page.reload', { ignoreCache: false }).catch(() => {});
-      // 账单摘要是必需项；其余（账户资料/付费套餐）拿到多少算多少，
-      // 不必为了等可能根本不会请求的免费套餐接口空耗 12 秒
-      const deadline = Date.now() + 12000;
-      while (Date.now() < deadline && !bodies.has('summary')) await sleep(400);
-      const tail = Date.now() + 1500;
-      while (Date.now() < tail && bodies.size < WATCH.length) await sleep(300);
-
+    const collect = async () => {
       for (const [requestId, kind] of bodies) {
         try {
           const body = await cdp.send('Network.getResponseBody', { requestId });
@@ -681,8 +670,28 @@ export async function captureFromCdp(port, name, logFn = () => {}, opts = {}) {
           /* 单个响应取不到就算了 */
         }
       }
-      off();
+    };
+
+    // 等菜单触发的那批请求回来（一般 1 秒内），能拿到额度就顺带填上
+    if (points) {
+      const tail = Date.now() + 1500;
+      while (Date.now() < tail && bodies.size < WATCH.length) await sleep(200);
+      await collect();
     }
+
+    // 余额没读到时才重载兜底（读到了就别折腾：重载后壳要重渲染，又慢又容易抓空）
+    if (!points) {
+      bodies.clear();
+      await cdp.send('Page.reload', { ignoreCache: false }).catch(() => {});
+      // 账单摘要是必需项；其余（账户资料/付费套餐）拿到多少算多少，
+      // 不必为了等可能根本不会请求的免费套餐接口空耗 12 秒
+      const deadline = Date.now() + 12000;
+      while (Date.now() < deadline && !bodies.has('summary')) await sleep(400);
+      const tail = Date.now() + 1500;
+      while (Date.now() < tail && bodies.size < WATCH.length) await sleep(300);
+      await collect();
+    }
+    off();
 
     if (!payloads.summary && !payloads.profile && !points) {
       throw new Error('没有抓到账单/账户响应，也没读到左下角用户菜单的积分余额');
