@@ -306,6 +306,9 @@ async function packCurrent(app, dest) {
       if (attempt === 1) await sleep(800);
     }
   }
+  // 打包失败时 bsdtar 仍可能留下残缺的 tgz（比如 Cookies 被锁）。
+  // 残缺快照比没有更坑：列表里看着正常，切过去才报错。直接删掉。
+  await fsp.rm(dest, { force: true }).catch(() => {});
   const detail = String(lastError?.stderr || lastError?.message || '')
     .split('\n').filter(Boolean).slice(0, 4).join(' | ');
   throw new Error(`打包失败（请确认 ${app.name} 已完全退出）：${detail}`);
