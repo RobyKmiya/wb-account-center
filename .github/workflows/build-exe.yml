@@ -23,7 +23,7 @@ jobs:
         run: npm install --no-save esbuild postject resedit
 
       - name: Bundle server into one CommonJS module
-        run: npx esbuild src/server.mjs --bundle --platform=node --format=cjs --target=node22 --outfile=dist/server.bundle.cjs
+        run: node scripts/build-bundle.mjs
 
       - name: Generate SEA blob
         run: node --experimental-sea-config sea-config.json
