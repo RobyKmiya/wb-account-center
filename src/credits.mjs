@@ -211,7 +211,13 @@ class CDP {
   }
 
   static async open(url) {
-    const ws = new WebSocket(url);
+    // Electron 33 以下是 Node 20，没有全局 WebSocket，CDP 直接炸成
+  // “页面处理异常: WebSocket is not defined”；报清楚比默默失败强。
+  const WS = globalThis.WebSocket;
+  if (typeof WS !== 'function') {
+    throw new Error('当前运行时的 Node 没有全局 WebSocket（需要 Node 22+），签到无法执行');
+  }
+  const ws = new WS(url);
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('WebSocket 连接超时')), 8000);
       ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });

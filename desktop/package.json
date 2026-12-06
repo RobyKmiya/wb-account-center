@@ -7,7 +7,7 @@
   "author": "RobyKmiya",
   "main": "main.cjs",
   "devDependencies": {
-    "electron": "^33.2.0",
+    "electron": "^45.6.1",
     "electron-builder": "^25.1.8"
   },
   "build": {
