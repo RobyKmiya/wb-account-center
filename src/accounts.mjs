@@ -14,6 +14,8 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { WB_DIR, VAULT, EXE, AUTH_FILE } from './paths.mjs';
+import { scan as scanProcs, TASKKILL } from './procs.mjs';
+import { packDir } from './pack.mjs';
 
 const run = promisify(execFile);
 
@@ -40,6 +42,8 @@ export const SNAP_PATHS = [
 
 /** 打包时排除的纯缓存目录 */
 const EXCLUDES = [
+  // 每个 webview 的子 session 常被别的进程独占，也不该跟着账号走
+  'app/session/Partitions',
   'app/session/Cache',
   'app/session/Code Cache',
   'app/session/GPUCache',
@@ -69,6 +73,15 @@ export function validateName(name) {
 
 export function ensureVault() {
   fs.mkdirSync(VAULT, { recursive: true });
+  // 清掉上一次中断留下的临时包（.prev.tmp-<pid>.*）；文件名里的 pid 不是自己就是垃圾
+  try {
+    for (const f of fs.readdirSync(VAULT)) {
+      const m = /^\.prev\.tmp-(\d+)\./.exec(f);
+      if (m && Number(m[1]) !== process.pid) fs.rmSync(path.join(VAULT, f), { force: true });
+    }
+  } catch {
+    /* 清理失败不影响主流程 */
+  }
 }
 
 /* ---------------- 进程 ---------------- */
@@ -80,26 +93,8 @@ export function ensureVault() {
  * 句柄数 0，taskkill 报「拒绝访问」。这种壳永远等不消失，不能当成
  * 「客户端还在运行」，否则每次 quitApp 都会误判失败，切号流程整个卡死。
  */
-async function scanProcesses() {
-  const script = [
-    `$all = @(Get-CimInstance Win32_Process -Filter "${PROC_FILTER}")`,
-    `$live = @($all | Where-Object { $_.ExecutablePath })`,
-    `$ghost = @($all | Where-Object { -not $_.ExecutablePath })`,
-    `Write-Output ('LIVE=' + ($live.ProcessId -join ','))`,
-    `Write-Output ('GHOST=' + ($ghost.ProcessId -join ','))`,
-  ].join('; ');
-  const { stdout } = await run(
-    'powershell',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    { windowsHide: true, timeout: 8000 }
-  );
-  const text = String(stdout || '');
-  const pids = (key) =>
-    (text.match(new RegExp(`${key}=([^\\r\\n]*)`))?.[1] || '')
-      .split(',')
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isInteger(n) && n > 0);
-  return { live: pids('LIVE'), ghost: pids('GHOST') };
+async function scanProcesses(onLog) {
+  return scanProcs(PROC_NAMES, { onWarn: onLog });
 }
 
 export async function isRunning() {
@@ -107,8 +102,11 @@ export async function isRunning() {
   if (process.platform !== 'win32') return false;
   try {
     return (await scanProcesses()).live.length > 0;
-  } catch {
-    return false;
+  } catch (e) {
+    // 探测失败时宁可当成「在运行」：误判成「没运行」会跳过退出直接去打包被锁的档案，
+    // 结果既切不了号，又留下一堆残缺快照。
+    console.warn('[procs] 进程检查失败：' + (e && e.message));
+    return true;
   }
 }
 
@@ -171,7 +169,7 @@ async function waitDead(ms) {
 
 async function taskkill(args) {
   try {
-    await run('taskkill', args, { windowsHide: true, timeout: 10000 });
+    await run(TASKKILL, args, { windowsHide: true, timeout: 10000 });
   } catch {
     /* 进程可能已退出 */
   }
@@ -181,9 +179,10 @@ async function taskkill(args) {
 export async function quitApp({ onLog } = {}) {
   let scan = { live: [], ghost: [] };
   try {
-    scan = await scanProcesses();
-  } catch {
-    /* 扫描失败时退回原来的判断 */
+    scan = await scanProcesses(onLog);
+  } catch (e) {
+    onLog?.('查不了进程（' + (e && e.message) + '），仍然尝试结束');
+    scan = { live: [1], ghost: [] };
   }
   if (scan.ghost.length) {
     onLog?.(
@@ -303,37 +302,10 @@ export async function identityOfSnapshot(name, mtimeMs = 0) {
 /* ---------------- 快照操作 ---------------- */
 
 /** 把当前登录态打包到 dest（tgz 绝对路径） */
-export async function snapshotCurrent(dest) {
+export async function snapshotCurrent(dest, { onLog } = {}) {
   const paths = SNAP_PATHS.filter((p) => fs.existsSync(path.join(WB_DIR, p)));
   if (!paths.length) throw new Error(`在 ${WB_DIR} 下找不到可打包的账号文件`);
-
-  const args = ['-czf', dest];
-  for (const ex of EXCLUDES) args.push('--exclude', ex);
-  args.push(...paths);
-
-  let lastError = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      await run(TAR, args, {
-        cwd: WB_DIR,
-        windowsHide: true,
-        timeout: 120000,
-        maxBuffer: 16 * 1024 * 1024,
-      });
-      return;
-    } catch (e) {
-      lastError = e;
-      // 刚退出客户端时文件句柄可能还没释放，等一下再试一次
-      if (attempt === 1) await sleep(800);
-    }
-  }
-
-  const detail = String(lastError?.stderr || lastError?.message || '')
-    .split('\n')
-    .filter(Boolean)
-    .slice(0, 4)
-    .join(' | ');
-  throw new Error(`打包失败（请确认 WorkBuddy 已完全退出）：${detail}`);
+  return packDir({ tar: TAR, cwd: WB_DIR, dest, paths, excludes: EXCLUDES, onLog });
 }
 
 async function moveToTrash(trash) {
@@ -394,8 +366,14 @@ export async function switchTo(name) {
 
   // 每次切换前无条件刷新 _prev
   const prevTmp = path.join(VAULT, `.prev.tmp-${process.pid}.tgz`);
-  await snapshotCurrent(prevTmp);
-  await fsp.rename(prevTmp, path.join(VAULT, '_prev.tgz'));
+  try {
+    await snapshotCurrent(prevTmp);
+    await fsp.rename(prevTmp, path.join(VAULT, '_prev.tgz'));
+  } catch (e) {
+    // 当前登录态的备份失败不该阻止切号：真正兼底的是下面的 .switch-trash
+    await fsp.rm(prevTmp, { force: true }).catch(() => {});
+    console.warn('[switch] _prev 备份失败，继续切换：' + (e && e.message));
+  }
   if (fs.existsSync(AUTH_FILE)) {
     await fsp.copyFile(AUTH_FILE, path.join(VAULT, '_prev.auth')).catch(() => {});
   }

@@ -14,6 +14,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { scan as scanProcs, TASKKILL } from '../procs.mjs';
+import { packDir } from '../pack.mjs';
 import { listApps, getApp } from './registry.mjs';
 import { enrichAccounts } from './identity-snap.mjs';
 
@@ -58,28 +60,8 @@ function psName(name) {
  * taskkill /F 会留下没有 ExecutablePath 的进程壳，它们永远等不消失，
  * 不能当成「客户端还在运行」。
  */
-async function scanProcesses(app) {
-  const names = (app.processes || []).map(psName).filter(Boolean);
-  if (!names.length) return { live: [], ghost: [] };
-  const filter = names.map((n) => `Name = '${n}.exe'`).join(' OR ');
-  const script = [
-    `$all = @(Get-CimInstance Win32_Process -Filter "${filter}")`,
-    `$live = @($all | Where-Object { $_.ExecutablePath })`,
-    `$ghost = @($all | Where-Object { -not $_.ExecutablePath })`,
-    `Write-Output ('LIVE=' + ($live.ProcessId -join ','))`,
-    `Write-Output ('GHOST=' + ($ghost.ProcessId -join ','))`,
-  ].join('; ');
-  const { stdout } = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    windowsHide: true,
-    timeout: 10000,
-  });
-  const text = String(stdout || '');
-  const pids = (key) =>
-    (text.match(new RegExp(`${key}=([^\\r\\n]*)`))?.[1] || '')
-      .split(',')
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isInteger(n) && n > 0);
-  return { live: pids('LIVE'), ghost: pids('GHOST') };
+async function scanProcesses(app, onLog) {
+  return scanProcs(app.processes || [], { onWarn: onLog });
 }
 
 export async function isRunning(app) {
@@ -87,8 +69,10 @@ export async function isRunning(app) {
   if (process.platform !== 'win32') return false;
   try {
     return (await scanProcesses(app)).live.length > 0;
-  } catch {
-    return false;
+  } catch (e) {
+    // 同上：宁可当成在运行，也不要拿被锁的档案去打包。
+    console.warn('[procs] ' + app.name + ' 进程检查失败：' + (e && e.message));
+    return true;
   }
 }
 
@@ -103,7 +87,7 @@ async function waitDead(app, ms) {
 
 async function taskkill(args) {
   try {
-    await run('taskkill', args, { windowsHide: true, timeout: 10000 });
+    await run(TASKKILL, args, { windowsHide: true, timeout: 10000 });
   } catch { /* 进程可能已退出 */ }
 }
 
@@ -111,8 +95,11 @@ async function taskkill(args) {
 export async function quitApp(app, { onLog } = {}) {
   let scan = { live: [], ghost: [] };
   try {
-    scan = await scanProcesses(app);
-  } catch { /* 扫描失败退回普通判断 */ }
+    scan = await scanProcesses(app, onLog);
+  } catch (e) {
+    onLog?.(`查不了进程（${e && e.message}），仍然尝试结束`);
+    scan = { live: [1], ghost: [] };
+  }
 
   if (scan.ghost.length) {
     onLog?.(`忽略 ${scan.ghost.length} 个无法结束的残留进程（PID ${scan.ghost.slice(0, 3).join(', ')}${scan.ghost.length > 3 ? '…' : ''}）`);
@@ -253,7 +240,8 @@ export async function listAccounts(app, { includeHidden = false } = {}) {
   const names = files
     .filter((f) => f.toLowerCase().endsWith('.tgz'))
     .map((f) => f.slice(0, -4))
-    .filter((n) => includeHidden || !n.startsWith('_'));
+    .filter((n) => !n.startsWith('.'))
+  .filter((n) => includeHidden || !n.startsWith('_'));
 
   const out = [];
   for (const name of names) {
@@ -282,36 +270,17 @@ export async function listAccounts(app, { includeHidden = false } = {}) {
 /* ---------------- 打包 / 恢复 ---------------- */
 
 /** 把当前登录态打包到 dest（tgz 绝对路径） */
-async function packCurrent(app, dest) {
+async function packCurrent(app, dest, { onLog } = {}) {
   const paths = app.snapPaths.filter((p) => fs.existsSync(path.join(app.dataDir, p)));
   if (!paths.length) throw new Error(`在 ${app.dataDir} 下找不到可打包的账号文件`);
-
-  const args = ['-czf', dest];
-  for (const ex of app.excludes || []) args.push('--exclude', ex);
-  args.push(...paths);
-
-  let lastError = null;
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      await run(TAR, args, {
-        cwd: app.dataDir,
-        windowsHide: true,
-        timeout: 180000,
-        maxBuffer: 16 * 1024 * 1024,
-      });
-      return;
-    } catch (e) {
-      lastError = e;
-      // 刚退出客户端时文件句柄可能还没释放，等一下再试一次
-      if (attempt === 1) await sleep(800);
-    }
-  }
-  // 打包失败时 bsdtar 仍可能留下残缺的 tgz（比如 Cookies 被锁）。
-  // 残缺快照比没有更坑：列表里看着正常，切过去才报错。直接删掉。
-  await fsp.rm(dest, { force: true }).catch(() => {});
-  const detail = String(lastError?.stderr || lastError?.message || '')
-    .split('\n').filter(Boolean).slice(0, 4).join(' | ');
-  throw new Error(`打包失败（请确认 ${app.name} 已完全退出）：${detail}`);
+  return packDir({
+    tar: TAR,
+    cwd: app.dataDir,
+    dest,
+    paths,
+    excludes: app.excludes || [],
+    onLog,
+  });
 }
 
 /** 把附加单文件（如 daemon 登录态）旁挂保存 */
@@ -439,7 +408,12 @@ export async function switchTo(app, name, { onLog } = {}) {
   try {
     const prev = tgzOf(app, '_prev');
     if (fs.existsSync(app.dataDir)) {
-      await packCurrent(app, prev);
+      try {
+    await packCurrent(app, prev);
+  } catch (e) {
+    // 当前登录态备份失败不阻止切换，真正兼底的是下面的 .switch-trash
+    onLog?.(`⚠ 当前登录态备份失败，仍然继续切换：${e.message}`);
+  }
       await saveExtras(app, '_prev');
       onLog?.('已把当前登录态备份为 _prev');
     }

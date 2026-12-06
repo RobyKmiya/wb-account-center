@@ -70,6 +70,9 @@ const DEFS = {
       'app/users',
     ],
     excludes: [
+      // 每个 webview 的子 session（文档预览、乐享等）常被别的进程独占，
+      // 而且本来就不该跟着账号走，整块排除掉。
+      'app/session/Partitions',
       'app/session/Cache',
       'app/session/Code Cache',
       'app/session/GPUCache',
