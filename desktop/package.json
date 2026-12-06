@@ -1,7 +1,7 @@
 {
   "name": "wac-desktop",
   "productName": "WAC",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "description": "WAC 账号切换中心（桌面版）",
   "author": "RobyKmiya",
@@ -19,13 +19,9 @@
       "output": "../release-desktop"
     },
     "files": [
-      "main.cjs",
-      "server.bundle.cjs",
-      "icon.png",
-      "public/**/*"
+      "**/*"
     ],
     "asar": true,
-    "compression": "normal",
     "win": {
       "target": [
         {

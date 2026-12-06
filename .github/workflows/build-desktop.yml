@@ -46,14 +46,43 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Build portable exe
+        id: build
         working-directory: desktop
-        run: npx electron-builder --win portable --publish never
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          "electron: $(node -e "console.log(require('electron/package.json').version)")" | Tee-Object build.log
+          "builder: $(node -e "console.log(require('electron-builder/package.json').version)")" | Tee-Object build.log -Append
+          '--- app dir ---' | Tee-Object build.log -Append
+          (Get-ChildItem app | Select-Object -ExpandProperty Name) -join ', ' | Tee-Object build.log -Append
+          '--- builder ---' | Tee-Object build.log -Append
+          node node_modules/electron-builder/cli.js --win portable --publish never *>&1 | Tee-Object build.log -Append
+          $code = $LASTEXITCODE
+          "exit=$code" | Tee-Object build.log -Append
+          exit $code
+
+      - name: Surface build log
+        if: steps.build.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $lines = Get-Content desktop/build.log -ErrorAction SilentlyContinue
+          if (-not $lines) { Write-Host '::error::build.log missing' }
+          $tail = $lines | Select-Object -Last 45
+          foreach ($l in $tail) {
+            $s = ($l -replace '%', '%25' -replace "`r", '')
+            if ($s.Length -gt 900) { $s = $s.Substring(0, 900) }
+            Write-Host "::error::$s"
+          }
+          exit 1
 
       - name: Show artifacts
+        if: steps.build.outcome == 'success'
         shell: pwsh
         run: Get-ChildItem release-desktop -File | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,2)}}
 
       - name: Attach to release
+        if: steps.build.outcome == 'success'
         uses: softprops/action-gh-release@v2
         with:
           files: release-desktop/WAC-*.exe

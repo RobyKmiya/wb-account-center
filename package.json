@@ -1,6 +1,6 @@
 {
   "name": "wac-account-center",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "type": "module",
   "description": "WAC · 账号切换中心：一个应用掌管多个应用（WorkBuddy / Today …）的账号切换，附 WorkBuddy 签到与积分账本",
