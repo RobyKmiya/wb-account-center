@@ -6,8 +6,11 @@
   "useCodeCache": true,
   "assets": {
     "public/index.html": "public/index.html",
+    "public/wac.css": "public/wac.css",
+    "public/wac.js": "public/wac.js",
+    "public/workbuddy.html": "public/workbuddy.html",
+    "public/workbuddy.js": "public/workbuddy.js",
     "public/styles.css": "public/styles.css",
-    "public/app.js": "public/app.js",
     "public/icon.svg": "public/icon.svg",
     "public/icon.png": "public/icon.png"
   }

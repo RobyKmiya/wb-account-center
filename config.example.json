@@ -4,6 +4,13 @@
     "dataDir": "~/.workbuddy",
     "vaultDir": "~/.workbuddy-accounts"
   },
+  "apps": {
+    "today": {
+      "exe": "D:\\Program Files (x86)\\Today\\Today CN\\TodayCN.exe",
+      "dataDir": "%APPDATA%\\Today CN",
+      "vaultDir": "~/.wac-accounts/today"
+    }
+  },
   "server": {
     "host": "127.0.0.1",
     "port": 5301

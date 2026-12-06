@@ -1,213 +1,41 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WorkBuddy Account Center</title>
-  <link rel="stylesheet" href="/styles.css?v=20261204">
+  <title>WAC · 账号切换中心</title>
+  <link rel="stylesheet" href="/wac.css?v=20261206">
   <link rel="icon" type="image/svg+xml" href="/icon.svg?v=20261204">
   <link rel="apple-touch-icon" href="/icon.png?v=20261204">
 </head>
 <body>
-  <div class="app">
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="logo">WB</div>
-        <div class="brand-text">
-          <div class="brand-name">Account Center</div>
-          <div class="brand-sub">WorkBuddy 多账号助手</div>
+  <div class="wac">
+    <header class="wac-top">
+      <div class="wac-brand">
+        <div class="wac-logo">W</div>
+        <div>
+          <h1>账号切换中心</h1>
+          <p>一个应用，掌管多个应用的账号切换</p>
         </div>
       </div>
-
-      <nav class="nav" id="nav">
-        <button class="nav-item active" data-tab="overview"><span class="nav-ico">◎</span>总览</button>
-        <button class="nav-item" data-tab="accounts"><span class="nav-ico">◍</span>账号</button>
-        <button class="nav-item" data-tab="checkin"><span class="nav-ico">✓</span>签到</button>
-        <button class="nav-item" data-tab="ledger"><span class="nav-ico">◈</span>账本</button>
-        <button class="nav-item" data-tab="logs"><span class="nav-ico">≡</span>日志</button>
-        <button class="nav-item" data-tab="settings"><span class="nav-ico">⚙</span>设置</button>
-      </nav>
-
-      <div class="sidebar-foot">
-        <div class="side-status">
-          <span id="sideDot" class="dot"></span>
-          <span id="sideStatus">检测中…</span>
-        </div>
-        <div class="side-ver" id="verText">v1.0.0</div>
+      <div class="wac-top-right">
+        <span class="wac-ver" id="verText">WAC</span>
+        <button class="btn btn-ghost" id="btnRefresh">刷新</button>
       </div>
-    </aside>
+    </header>
 
-    <main class="main">
-      <header class="topbar">
-        <div class="title-wrap">
-          <h1 id="pageTitle">总览</h1>
-          <p id="pageSub" class="subtitle">管理多账号登录态，一键切换与每日签到</p>
-        </div>
-        <div class="top-actions">
-          <button class="icon-btn" id="themeBtn" title="切换深浅色" aria-label="切换深浅色">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-              <circle cx="12" cy="12" r="4.2"/>
-              <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4"/>
-            </svg>
-          </button>
-          <button class="btn ghost" id="refreshBtn">刷新</button>
-          <button class="btn primary" id="launchBtn">启动客户端</button>
-        </div>
-      </header>
+    <section class="wac-note" id="globalNote" hidden></section>
 
-      <!-- 总览 -->
-      <section class="tab-page" data-page="overview">
-        <div class="stats">
-          <div class="stat">
-            <div class="stat-label">账号总数</div>
-            <div class="stat-value" id="statAccounts">–</div>
-            <div class="stat-hint" id="statAccountsHint">不含备份</div>
-          </div>
-          <div class="stat">
-            <div class="stat-label">今日已签</div>
-            <div class="stat-value" id="statDone">–</div>
-            <div class="stat-hint" id="statDoneHint">等待签到</div>
-          </div>
-          <div class="stat">
-            <div class="stat-label">客户端</div>
-            <div class="stat-value" id="statRunning">–</div>
-            <div class="stat-hint">WorkBuddy.exe</div>
-          </div>
-          <div class="stat">
-            <div class="stat-label">调试端口</div>
-            <div class="stat-value" id="statPort">–</div>
-            <div class="stat-hint">签到使用 CDP</div>
-          </div>
-          <div class="stat">
-            <div class="stat-label">积分余额合计</div>
-            <div class="stat-value" id="statCredits">–</div>
-            <div class="stat-hint" id="statCreditsHint">签到后自动更新</div>
-          </div>
-        </div>
-
-        <div class="hero">
-          <div class="hero-copy">
-            <div class="hero-tag">ONE CLICK</div>
-            <h2>一键启动并签到所有账号</h2>
-            <p>自动依次退出、切换、带调试端口启动并完成签到，结束后恢复到当前账号。备份账号会自动跳过。</p>
-            <div class="hero-actions">
-              <button class="btn primary lg" id="checkinAllBtn">一键签到全部</button>
-              <button class="btn ghost lg" id="captureQuickBtn">捕获当前账号</button>
-            </div>
-          </div>
-          <div class="hero-visual" aria-hidden="true">
-            <div class="orb o1"></div>
-            <div class="orb o2"></div>
-            <div class="ring"></div>
-          </div>
-        </div>
-
-        <div class="section-head">
-          <h2>我的账号</h2>
-          <button class="link" data-goto="accounts">管理全部 →</button>
-        </div>
-        <div class="account-grid" id="overviewAccounts"></div>
-      </section>
-
-      <!-- 账号 -->
-      <section class="tab-page" data-page="accounts" hidden>
-        <div class="card capture-card">
-          <div>
-            <h2>捕获当前登录账号</h2>
-            <p class="muted">需要先完全退出 WorkBuddy（含托盘），再给当前账号起个名字保存。</p>
-          </div>
-          <div class="capture-row">
-            <input id="captureName" class="input" placeholder="账号名，如：主号 / 工作号" maxlength="30">
-            <button class="btn primary" id="captureBtn">捕获</button>
-          </div>
-        </div>
-
-        <div class="section-head">
-          <h2>全部账号</h2>
-          <div class="row-gap">
-            <span class="muted" id="accountCount"></span>
-            <button class="btn ghost sm" id="creditsRefreshBtn" title="需要客户端带调试端口运行">刷新余额</button>
-          </div>
-        </div>
-        <div class="account-grid" id="allAccounts"></div>
-      </section>
-
-      <!-- 签到 -->
-      <section class="tab-page" data-page="checkin" hidden>
-        <div class="card">
-          <div class="section-head tight">
-            <h2>今日签到</h2>
-            <div class="row-gap">
-              <button class="btn danger" id="checkinStopBtn" disabled title="立即中断签到">停止</button>
-              <button class="btn primary" id="checkinAllBtn2">一键签到全部</button>
-            </div>
-          </div>
-          <div id="todayTable" class="table-wrap"></div>
-        </div>
-
-        <div class="card">
-          <h2>历史记录</h2>
-          <div id="historyList" class="history"></div>
-        </div>
-      </section>
-
-      <!-- 账本 -->
-      <section class="tab-page" data-page="ledger" hidden>
-        <div class="card">
-          <div class="section-head tight">
-            <div>
-              <h2>积分余额日记</h2>
-              <p class="muted small">每次签到后自动读取左下角头像面板的「积分余额」，按账号、按天记录；同日多次抓取只更新当天那条。</p>
-            </div>
-            <div class="row-gap">
-              <button class="btn ghost sm" id="ledgerRefreshBtn" title="需要客户端带调试端口运行">刷新余额</button>
-            </div>
-          </div>
-          <div id="ledgerList" class="table-wrap"></div>
-        </div>
-      </section>
-
-      <!-- 日志 -->
-      <section class="tab-page" data-page="logs" hidden>
-        <div class="card">
-          <div class="section-head tight">
-            <h2>任务日志</h2>
-            <div class="row-gap">
-              <button class="btn ghost sm" id="logRefreshBtn">刷新文件日志</button>
-              <button class="btn ghost sm" id="logClearBtn">清空显示</button>
-            </div>
-          </div>
-          <pre class="console" id="console"></pre>
-        </div>
-      </section>
-
-      <!-- 设置 -->
-      <section class="tab-page" data-page="settings" hidden>
-        <div class="card">
-          <h2>运行配置</h2>
-          <div id="settingsTable" class="kv"></div>
-        </div>
-        <div class="card">
-          <h2>定时自动签到</h2>
-          <p class="muted">用 Windows 计划任务每天自动执行（无需打开本面板）：</p>
-          <pre class="code" id="schedCmd"></pre>
-          <p class="muted small">把路径换成你本机的项目目录。任务会在后台依次切换账号并签到，结束后恢复到原账号。</p>
-        </div>
-        <div class="card">
-          <h2>安全说明</h2>
-          <ul class="tips">
-            <li>所有账号快照只保存在本机 <code>~/.workbuddy-accounts</code>，不会上传。</li>
-            <li>签到通过客户端自身的 DevTools 协议点击页面，不读取、不复制登录凭据。</li>
-            <li>本面板只监听 <code>127.0.0.1</code>，局域网其他设备无法访问。</li>
-          </ul>
-        </div>
-      </section>
+    <main class="wac-grid" id="appGrid">
+      <div class="wac-loading">正在读取各应用的账号状态…</div>
     </main>
+
+    <footer class="wac-foot">
+      <span>所有数据只留在本机，只监听 127.0.0.1；不读取、不上传任何凭据内容。</span>
+    </footer>
   </div>
 
-  <div id="toast" class="toast"></div>
-  <div id="modalRoot"></div>
-
-  <script src="/app.js?v=20261204"></script>
+  <div id="toast" class="wac-toast"></div>
+  <script src="/wac.js?v=20261206"></script>
 </body>
 </html>

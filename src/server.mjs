@@ -25,6 +25,7 @@ import {
 import * as acc from './accounts.mjs';
 import * as checkin from './checkin.mjs';
 import * as credits from './credits.mjs';
+import { handleApps } from './routes-apps.mjs';
 import { signIn } from '../scripts/signin.mjs';
 
 // 单文件 exe（Node SEA）把 public/ 内嵌进二进制；dev 模式下这里只是个空壳。
@@ -554,6 +555,9 @@ const server = http.createServer(async (req, res) => {
         checkin: CONFIG.checkin,
       });
     }
+
+    /* ---------- WAC 多应用中心（不改动上面的老接口） ---------- */
+    if (await handleApps({ req, res, p, m, sendJson, fail, readBody })) return;
 
     /* ---------- 静态资源 ---------- */
     if (m === 'GET' || m === 'HEAD') {

@@ -1,14 +1,15 @@
 {
-  "name": "workbuddy-account-center",
-  "version": "1.1.6",
+  "name": "wac-account-center",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "WorkBuddy 多账号切换 + 每日自动签到的一体化本地面板",
+  "description": "WAC · 账号切换中心：一个应用掌管多个应用（WorkBuddy / Today …）的账号切换，附 WorkBuddy 签到与积分账本",
   "keywords": [
-    "workbuddy",
     "account-switcher",
+    "multi-app",
+    "workbuddy",
+    "today",
     "daily-checkin",
-    "electron",
     "cdp"
   ],
   "license": "MIT",
@@ -17,6 +18,7 @@
   },
   "scripts": {
     "start": "node src/server.mjs",
+    "check": "node --check src/server.mjs && node --check src/apps/registry.mjs && node --check src/apps/snapshot.mjs && node --check src/apps/identity-snap.mjs && node --check src/routes-apps.mjs",
     "checkin": "node src/cli-checkin.mjs",
     "checkin:status": "node src/cli-checkin.mjs --status"
   }
