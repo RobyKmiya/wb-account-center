@@ -1,0 +1,60 @@
+name: Build desktop app
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install bundler
+        run: npm install --no-save esbuild
+
+      - name: Bundle the local service into one file
+        run: node scripts/build-bundle.mjs
+
+      - name: Assemble Electron app folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force desktop/app | Out-Null
+          Copy-Item desktop/main.cjs desktop/app/main.cjs -Force
+          Copy-Item desktop/package.json desktop/app/package.json -Force
+          Copy-Item dist/server.bundle.cjs desktop/app/server.bundle.cjs -Force
+          Copy-Item public/icon.png desktop/app/icon.png -Force
+          Copy-Item assets/wb-account-center.ico desktop/app/icon.ico -Force
+          Copy-Item -Recurse -Force public desktop/app/public
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $d = Get-Content desktop/package.json -Raw | ConvertFrom-Json
+          $d.version = $v
+          $d | ConvertTo-Json -Depth 12 | Set-Content desktop/package.json -Encoding utf8
+          Write-Host "desktop version -> $v"
+          Get-ChildItem desktop/app | Select-Object Name, Length
+
+      - name: Install Electron toolchain
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build portable exe
+        working-directory: desktop
+        run: npx electron-builder --win portable --publish never
+
+      - name: Show artifacts
+        shell: pwsh
+        run: Get-ChildItem release-desktop -File | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,2)}}
+
+      - name: Attach to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-desktop/WAC-*.exe
+          fail_on_unmatched_files: true

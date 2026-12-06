@@ -17,9 +17,11 @@ const devDir = PACKAGED
     ? path.dirname(__filename)
     : path.dirname(fileURLToPath(import.meta.url));
 
-export const ROOT = PACKAGED ? EXEC_DIR : path.resolve(devDir, '..');
+// 桌面壳（Electron）会接管：应用资源在 asar 里，数据必须落到用户目录，
+// 所以这里允许 WBAC_ROOT / WBAC_DATA_DIR 覆盖，其余逻辑不变。
+export const ROOT = process.env.WBAC_ROOT ? process.env.WBAC_ROOT : PACKAGED ? EXEC_DIR : path.resolve(devDir, '..');
 export const PUBLIC_DIR = path.join(ROOT, 'public');
-export const DATA_DIR = path.join(ROOT, 'data');
+export const DATA_DIR = process.env.WBAC_DATA_DIR ? process.env.WBAC_DATA_DIR : path.join(ROOT, 'data');
 export const LOG_DIR = path.join(DATA_DIR, 'logs');
 export const STATE_FILE = path.join(DATA_DIR, 'checkin-state.json');
 

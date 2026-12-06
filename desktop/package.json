@@ -1,0 +1,46 @@
+{
+  "name": "wac-desktop",
+  "productName": "WAC",
+  "version": "2.1.0",
+  "private": true,
+  "description": "WAC 账号切换中心（桌面版）",
+  "author": "RobyKmiya",
+  "main": "main.cjs",
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.robykmiya.wac",
+    "productName": "WAC",
+    "copyright": "Copyright © 2026 RobyKmiya",
+    "directories": {
+      "app": "app",
+      "output": "../release-desktop"
+    },
+    "files": [
+      "main.cjs",
+      "server.bundle.cjs",
+      "icon.png",
+      "public/**/*"
+    ],
+    "asar": true,
+    "compression": "normal",
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.ico",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "WAC-${version}.exe",
+      "requestExecutionLevel": "user"
+    }
+  }
+}

@@ -22,3 +22,11 @@ desktop.ini
 # 临时提交信息文件
 commit-msg.txt
 tmp-*
+
+# 桌面版构建产物
+desktop/app/
+release-desktop/
+
+# 编辑临时文件
+commit-msg.txt
+tmp-*.mjs

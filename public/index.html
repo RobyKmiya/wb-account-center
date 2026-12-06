@@ -1,41 +1,94 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WAC · 账号切换中心</title>
-  <link rel="stylesheet" href="/wac.css?v=20261206">
-  <link rel="icon" type="image/svg+xml" href="/icon.svg?v=20261204">
-  <link rel="apple-touch-icon" href="/icon.png?v=20261204">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WAC · 账号切换中心</title>
+<link rel="stylesheet" href="/wac.css?v=20261206d">
+<link rel="icon" type="image/svg+xml" href="/icon.svg?v=20261204">
 </head>
 <body>
-  <div class="wac">
-    <header class="wac-top">
-      <div class="wac-brand">
-        <div class="wac-logo">W</div>
-        <div>
-          <h1>账号切换中心</h1>
-          <p>一个应用，掌管多个应用的账号切换</p>
-        </div>
+<div class="w-shell">
+
+  <aside class="w-rail">
+    <div class="w-brand">
+      <span class="w-logo">W</span>
+      <div class="w-brand-txt">
+        <b>WAC</b>
+        <small>账号切换中心</small>
       </div>
-      <div class="wac-top-right">
-        <span class="wac-ver" id="verText">WAC</span>
-        <button class="btn btn-ghost" id="btnRefresh">刷新</button>
+    </div>
+
+    <div class="w-rail-label">应用</div>
+    <nav class="w-apps" id="appList"></nav>
+
+    <div class="w-rail-foot">
+      <div class="w-sys">
+        <span class="w-sys-dot" id="sysDot"></span>
+        <span id="sysText">连接中…</span>
+      </div>
+      <div class="w-ver" id="verText">v—</div>
+    </div>
+  </aside>
+
+  <main class="w-main">
+    <header class="w-head">
+      <div class="w-head-id">
+        <h1 id="appName">账号切换中心</h1>
+        <p id="appVendor">选一个应用开始</p>
+      </div>
+      <div class="w-head-ops">
+        <span class="w-pills" id="appPills"></span>
+        <button class="w-btn" id="btnLaunch" title="启动应用">启动</button>
+        <button class="w-btn" id="btnQuit" title="退出应用">退出</button>
+        <button class="w-btn w-btn-primary" id="btnCapture" title="需先完全退出该应用">捕获当前账号</button>
       </div>
     </header>
 
-    <section class="wac-note" id="globalNote" hidden></section>
+    <div class="w-meta" id="appMeta"></div>
 
-    <main class="wac-grid" id="appGrid">
-      <div class="wac-loading">正在读取各应用的账号状态…</div>
-    </main>
+    <div class="w-scroll">
+      <div class="w-body">
 
-    <footer class="wac-foot">
-      <span>所有数据只留在本机，只监听 127.0.0.1；不读取、不上传任何凭据内容。</span>
-    </footer>
-  </div>
+        <section class="w-col-main">
+          <div class="w-sec-head">
+            <span>账号快照</span>
+            <small id="accCount"></small>
+          </div>
+          <section class="w-grid" id="accGrid">
+            <div class="w-skel"></div><div class="w-skel"></div>
+          </section>
+        </section>
 
-  <div id="toast" class="wac-toast"></div>
-  <script src="/wac.js?v=20261206"></script>
+        <aside class="w-col-side">
+          <div class="w-panel">
+            <div class="w-panel-head"><span>动作记录</span><span class="w-panel-tag" id="logTime"></span></div>
+            <pre class="w-panel-body w-pre" id="logText">还没有操作</pre>
+          </div>
+
+          <div class="w-panel">
+            <div class="w-panel-head"><span>这个应用</span></div>
+            <div class="w-panel-body" id="tipText"></div>
+            <a class="w-panel-link" id="deepLink" href="/workbuddy.html" hidden>打开签到 / 积分面板 →</a>
+          </div>
+
+          <div class="w-panel">
+            <div class="w-panel-head"><span>快捷键</span></div>
+            <div class="w-panel-body w-keys">
+              <span><kbd>R</kbd> 刷新</span>
+              <span><kbd>C</kbd> 捕获</span>
+              <span><kbd>Esc</kbd> 清空</span>
+            </div>
+          </div>
+        </aside>
+
+      </div>
+    </div>
+  </main>
+
+</div>
+
+<div id="toast" class="w-toast"></div>
+<script src="/wac.js?v=20261206d"></script>
 </body>
 </html>
