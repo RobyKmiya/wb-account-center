@@ -51,8 +51,9 @@ const DEFS = {
     exe: 'D:\\Workbuddy\\WorkBuddy.exe',
     dataDir: '~/.workbuddy',
     vaultDir: '~/.workbuddy-accounts',
-    /** 退出时要结束的进程名（不带 .exe 也行） */
-    processes: ['WorkBuddy.exe'],
+    /** 退出时要结束的进程名（不带 .exe 也行）。5.12 起主进程是 WorkBuddy-app.exe，
+     *  WorkBuddy.exe 只剩一个 500KB 启动器，两个都要收。 */
+    processes: ['WorkBuddy.exe', 'WorkBuddy-app.exe'],
     /** dataDir 之外还要跟着账号走的单文件 */
     extraFiles: [WB_AUTH_FILE],
     snapPaths: [

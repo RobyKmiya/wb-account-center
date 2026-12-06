@@ -256,10 +256,14 @@ class CDP {
 
 const WATCH = [
   ['/billing/meter/get-user-resource-summary', 'summary'],
+  ['get-user-resource-summary', 'summary'],
   ['/console/accounts', 'profile'],
   ['/billing/meter/get-user-resource-paid-packages', 'paid'],
   ['/billing/meter/get-user-resource-free-packages', 'free'],
 ];
+
+/** 只要 URL 沾这些词，就记进「观察到过」清单，抓不到时用来定位端点改名 */
+const INTEREST = /billing|meter|quota|usage|credit|points|capacity|subscri|package|account/i;
 
 function kindOf(url = '') {
   for (const [needle, kind] of WATCH) if (url.includes(needle)) return kind;
@@ -636,6 +640,7 @@ async function openPanelPage(port) {
 export async function captureFromCdp(port, name, logFn = () => {}, opts = {}) {
   const cdp = await openPanelPage(port);
   const bodies = new Map();
+  const observed = new Set();
   try {
     await cdp.send('Network.enable');
     await cdp.send('Page.enable');
@@ -645,7 +650,11 @@ export async function captureFromCdp(port, name, logFn = () => {}, opts = {}) {
     const off = cdp.onEvent((msg) => {
       if (msg.method !== 'Network.responseReceived') return;
       const r = msg.params?.response;
-      const kind = r && kindOf(r.url || '');
+      const url = r?.url || '';
+      const kind = r && kindOf(url);
+      if (r && r.status === 200 && INTEREST.test(url) && observed.size < 40) {
+        observed.add(url.split('?')[0]);
+      }
       if (kind && r.status === 200) bodies.set(msg.params.requestId, kind);
     });
 
@@ -689,12 +698,30 @@ export async function captureFromCdp(port, name, logFn = () => {}, opts = {}) {
       while (Date.now() < deadline && !bodies.has('summary')) await sleep(400);
       const tail = Date.now() + 1500;
       while (Date.now() < tail && bodies.size < WATCH.length) await sleep(300);
+      // 重载后账单请求不一定自动发（有的版本要开一次头像菜单才拉账）：
+      // 追加一次主动开面板，把请求打出去再等一轮
+      if (!bodies.has('summary')) {
+        try {
+          const retry = await readPointsFromPage(cdp, logFn, { expect: opts.expect });
+          if (retry) points = retry;
+        } catch {
+          /* 面板打不开就算了，下面统一报失败 */
+        }
+        const again = Date.now() + 8000;
+        while (Date.now() < again && !bodies.has('summary')) await sleep(400);
+      }
       await collect();
     }
     off();
 
     if (!payloads.summary && !payloads.profile && !points) {
-      throw new Error('没有抓到账单/账户响应，也没读到左下角用户菜单的积分余额');
+      throw new Error(
+        `没有抓到账单/账户响应，也没读到左下角用户菜单的积分余额` +
+          `（本次观察到的相关请求：${[...observed].slice(0, 8).join(' | ') || '无'}）`
+      );
+    }
+    if (observed.size && !payloads.summary) {
+      logFn(`  · 未命中账单摘要接口，观察到：${[...observed].slice(0, 6).join(' | ')}`);
     }
 
     const s = parseSummary(payloads.summary);

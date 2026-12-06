@@ -50,6 +50,16 @@ const EXCLUDES = [
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * 客户端进程名。
+ * 5.12 起 WorkBuddy.exe 退化成启动器（约 500KB，拉起后自身退出并激活已连上的实例），
+ * 真正的主进程改名为 versions/<ver>/WorkBuddy-app.exe。只认 'WorkBuddy.exe'
+ * 会让 isRunning() 恒为 false —— 于是「退出客户端」被跳过、新实例又被单实例锁
+ * 拦回去，调试端口永远开不出来，签到和额度抓取全线失败。
+ */
+const PROC_NAMES = ['WorkBuddy.exe', 'WorkBuddy-app.exe'];
+const PROC_FILTER = PROC_NAMES.map((n) => `Name = '${n}'`).join(' or ');
+
 export function validateName(name) {
   if (!/^[\w\u4e00-\u9fa5-]{1,30}$/.test(String(name || ''))) {
     throw new Error('账号名只能包含中文、字母、数字、下划线和短横线（1-30 字）');
@@ -72,7 +82,7 @@ export function ensureVault() {
  */
 async function scanProcesses() {
   const script = [
-    `$all = @(Get-CimInstance Win32_Process -Filter "Name = 'WorkBuddy.exe'")`,
+    `$all = @(Get-CimInstance Win32_Process -Filter "${PROC_FILTER}")`,
     `$live = @($all | Where-Object { $_.ExecutablePath })`,
     `$ghost = @($all | Where-Object { -not $_.ExecutablePath })`,
     `Write-Output ('LIVE=' + ($live.ProcessId -join ','))`,
@@ -109,7 +119,7 @@ export async function isRunning() {
 export async function findDebugPorts() {
   if (process.platform !== 'win32') return [];
   const script = [
-    `$all = @(Get-CimInstance Win32_Process -Filter "Name = 'WorkBuddy.exe'")`,
+    `$all = @(Get-CimInstance Win32_Process -Filter "${PROC_FILTER}")`,
     `$ports = @()`,
     `foreach ($p in $all) { if ($p.CommandLine -match '--remote-debugging-port=(\\d+)') { $ports += $matches[1] } }`,
     `Write-Output ('PORTS=' + (($ports | Select-Object -Unique) -join ','))`,
@@ -185,18 +195,18 @@ export async function quitApp({ onLog } = {}) {
     return true;
   }
   onLog?.('正在退出 WorkBuddy…');
-  await taskkill(['/IM', 'WorkBuddy.exe']);
+  for (const name of PROC_NAMES) await taskkill(['/IM', name]);
   if (await waitDead(3000)) return true;
 
   onLog?.('温和退出未生效，强制结束进程树…');
-  await taskkill(['/T', '/F', '/IM', 'WorkBuddy.exe']);
+  for (const name of PROC_NAMES) await taskkill(['/T', '/F', '/IM', name]);
   if (await waitDead(3000)) return true;
 
   try {
     await run(
       'powershell',
       ['-NoProfile', '-NonInteractive', '-Command',
-        "Get-Process WorkBuddy -ErrorAction SilentlyContinue | Stop-Process -Force"],
+        `Get-Process ${PROC_NAMES.map((n) => `'${n.replace(/\.exe$/i, '')}'`).join(',')} -ErrorAction SilentlyContinue | Stop-Process -Force`],
       { windowsHide: true, timeout: 10000 }
     );
   } catch {

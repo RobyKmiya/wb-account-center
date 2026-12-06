@@ -9,9 +9,9 @@
 import net from 'node:net';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
-import { LOG_DIR, STATE_FILE, CONFIG, WB_DIR } from './paths.mjs';
+import { LOG_DIR, STATE_FILE, CONFIG, WB_DIR, DATA_DIR } from './paths.mjs';
 import * as acc from './accounts.mjs';
-import { captureFromCdp } from './credits.mjs';
+import { captureFromCdp, readCredits } from './credits.mjs';
 // 签到逻辑改成同进程模块调用：单文件 exe 里没有 scripts/signin.mjs 这个文件，
 // 以前 spawn(execPath, [signin.mjs]) 会直接 ENOENT（会被误当成「签到失败」）。
 import { signIn, canceledError } from '../scripts/signin.mjs';
@@ -480,6 +480,43 @@ async function runSequence(names, opts, logFn, setResult) {
   }
 
   logFn(canceled ? '任务已中止' : '全部完成');
+  await writeRunReport({ skipSignin, names, canceled });
+}
+
+/**
+ * 把本轮结果和额度快照落到 data/reports/<天>.md。
+ * 签到会重启客户端，面板之外没人看着的时候（自动化/Cron），
+ * 这份报告是唯一的「跑完了吗、额度抓到了吗」证据。
+ */
+async function writeRunReport({ skipSignin, names, canceled }) {
+  try {
+    const dir = path.join(DATA_DIR, 'reports');
+    await fsp.mkdir(dir, { recursive: true });
+    const credits = await readCredits();
+    const rows = names.map((n) => {
+      const st = job?.results?.[n] || 'unknown';
+      const c = credits[n] || {};
+      const pts = c.points !== null && c.points !== undefined ? c.pointsRaw : '—';
+      const quota = c.left !== null && c.left !== undefined ? `${c.left}${c.total ? ' / ' + c.total : ''}` : '—';
+      const exp = c.expireAt ? String(c.expireAt).slice(0, 10) : '—';
+      const at = c.updatedAt ? String(c.updatedAt).replace('T', ' ').slice(0, 19) : '—';
+      return `| ${n} | ${LABELS[st] || st} | ${pts} | ${quota} | ${exp} | ${at} |`;
+    });
+    const body = [
+      `# ${skipSignin ? '额度抓取' : '签到'}报告 · ${todayKey()} ${new Date().toTimeString().slice(0, 8)}`,
+      '',
+      canceled ? '> 本轮被中止（未跑完的账号记为已跳过）' : '',
+      '| 账号 | 结果 | 积分余额 | 额度剩余 | 到期 | 额度更新时间 |',
+      '| --- | --- | --- | --- | --- | --- |',
+      ...rows,
+      '',
+    ]
+      .filter((l) => l !== '')
+      .join('\n');
+    await fsp.writeFile(path.join(dir, `${todayKey()}.md`), `${body}\n`, 'utf8');
+  } catch (e) {
+    console.warn(`[report] 报告写入失败：${e.message}`);
+  }
 }
 
 /** 一键签到全部（后台任务，返回当前 job 快照） */
