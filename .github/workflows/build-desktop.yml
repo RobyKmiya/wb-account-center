@@ -29,16 +29,22 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force desktop/app | Out-Null
           Copy-Item desktop/main.cjs desktop/app/main.cjs -Force
-          Copy-Item desktop/package.json desktop/app/package.json -Force
           Copy-Item dist/server.bundle.cjs desktop/app/server.bundle.cjs -Force
           Copy-Item public/icon.png desktop/app/icon.png -Force
           Copy-Item assets/wb-account-center.ico desktop/app/icon.ico -Force
           Copy-Item -Recurse -Force public desktop/app/public
+
           $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $d = Get-Content desktop/package.json -Raw | ConvertFrom-Json
           $d.version = $v
           $d | ConvertTo-Json -Depth 12 | Set-Content desktop/package.json -Encoding utf8
+
+          # app/package.json 必须是纯运行时清单：electron-builder 3+ 不再接受 app 里的 build 字段
+          @{ name = 'wac'; productName = 'WAC'; version = $v; main = 'main.cjs'; private = $true } |
+            ConvertTo-Json | Set-Content desktop/app/package.json -Encoding utf8
+
           Write-Host "desktop version -> $v"
+          Get-Content desktop/app/package.json
           Get-ChildItem desktop/app | Select-Object Name, Length
 
       - name: Install Electron toolchain
@@ -51,12 +57,7 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Continue'
-          "electron: $(node -e "console.log(require('electron/package.json').version)")" | Tee-Object build.log
-          "builder: $(node -e "console.log(require('electron-builder/package.json').version)")" | Tee-Object build.log -Append
-          '--- app dir ---' | Tee-Object build.log -Append
-          (Get-ChildItem app | Select-Object -ExpandProperty Name) -join ', ' | Tee-Object build.log -Append
-          '--- builder ---' | Tee-Object build.log -Append
+          "builder: $(node -e "console.log(require('electron-builder/package.json').version)")" | Tee-Object build.log
           node node_modules/electron-builder/cli.js --win portable --publish never *>&1 | Tee-Object build.log -Append
           $code = $LASTEXITCODE
           "exit=$code" | Tee-Object build.log -Append
@@ -68,8 +69,7 @@ jobs:
         run: |
           $lines = Get-Content desktop/build.log -ErrorAction SilentlyContinue
           if (-not $lines) { Write-Host '::error::build.log missing' }
-          $tail = $lines | Select-Object -Last 45
-          foreach ($l in $tail) {
+          foreach ($l in ($lines | Select-Object -Last 45)) {
             $s = ($l -replace '%', '%25' -replace "`r", '')
             if ($s.Length -gt 900) { $s = $s.Substring(0, 900) }
             Write-Host "::error::$s"
