@@ -270,7 +270,7 @@ export async function listAccounts(app, { includeHidden = false } = {}) {
 /* ---------------- 打包 / 恢复 ---------------- */
 
 /** 把当前登录态打包到 dest（tgz 绝对路径） */
-async function packCurrent(app, dest, { onLog } = {}) {
+async function packCurrent(app, dest, { onLog, tolerant = false } = {}) {
   const paths = app.snapPaths.filter((p) => fs.existsSync(path.join(app.dataDir, p)));
   if (!paths.length) throw new Error(`在 ${app.dataDir} 下找不到可打包的账号文件`);
   return packDir({
@@ -279,6 +279,7 @@ async function packCurrent(app, dest, { onLog } = {}) {
     dest,
     paths,
     excludes: app.excludes || [],
+    tolerant,
     onLog,
   });
 }
@@ -364,13 +365,24 @@ export async function capture(app, name, { onLog } = {}) {
   validateName(name);
   vaultOf(app);
   if (name.startsWith('_')) throw new Error('账号名不能以下划线开头（下划线保留给内部快照）');
-  if (await isRunning(app)) throw new Error(`请先完全退出 ${app.name} 再捕获`);
+  const running = await isRunning(app);
+  if (running && !app.hotCapture) {
+    throw new Error(`请先完全退出 ${app.name} 再捕获`);
+  }
 
   const out = tgzOf(app, name);
   if (fs.existsSync(out)) throw new Error(`快照「${name}」已存在，请先删除旧快照`);
 
-  onLog?.(`正在打包 ${app.name} 当前登录态…`);
-  await packCurrent(app, out);
+  onLog?.(
+    running
+      ? `正在打包 ${app.name} 运行中的登录态（热捕获：被占用的文件会跳过）…`
+      : `正在打包 ${app.name} 当前登录态…`,
+  );
+  const packed = await packCurrent(app, out, { onLog, tolerant: running });
+  const skipped = (packed && packed.skipped) || [];
+  if (skipped.length) {
+    onLog?.(`提示：${skipped.length} 个文件在运行中被占用、未进快照 —— ${skipped.slice(0, 4).join(', ')}`);
+  }
   await saveExtras(app, name);
 
   const info = await identityOfDir(app, app.dataDir);
@@ -381,6 +393,8 @@ export async function capture(app, name, { onLog } = {}) {
     uid: info.uid,
     nickname: info.nickname,
     fingerprint: info.fingerprint,
+    hot: running,
+    skipped,
     size: (await fsp.stat(out)).size,
   };
   await fsp.writeFile(metaOf(app, name), JSON.stringify(meta, null, 2), 'utf8');
@@ -519,7 +533,7 @@ export async function detail(app) {
   const status = await statusOf(app);
   const accounts = await listAccounts(app);
   for (const a of accounts) a.active = status.activeAccounts.includes(a.name);
-  return { ...status, accounts };
+  return { ...status, hotCapture: !!app.hotCapture, accounts };
 }
 
 export { getApp, listApps };

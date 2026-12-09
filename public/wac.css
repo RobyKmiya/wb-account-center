@@ -618,3 +618,46 @@ kbd {
 }
 
 .w-panel-link[hidden] { display: none; }
+
+/* ---------- 自建输入弹窗（Electron 没有 window.prompt） ---------- */
+.wac-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 9, 14, 0.62);
+  animation: wac-mask-in 120ms ease-out;
+}
+.wac-dialog {
+  width: min(430px, calc(100vw - 48px));
+  padding: 20px 20px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line, #222a36);
+  background: var(--panel, #121722);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  animation: wac-dialog-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.wac-dialog h3 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+.wac-dialog-hint { margin: 0 0 12px; font-size: 12px; line-height: 1.65; color: var(--muted, #8b95a7); }
+.wac-dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line, #222a36);
+  background: var(--input, #0d1219);
+  color: inherit;
+  font: inherit;
+}
+.wac-dialog-input:focus { outline: none; border-color: var(--accent, #5b8def); }
+.wac-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.wac-mask.is-closing { animation: wac-mask-out 130ms ease-in forwards; }
+.wac-mask.is-closing .wac-dialog { animation: none; }
+@keyframes wac-mask-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes wac-mask-out { to { opacity: 0; } }
+@keyframes wac-dialog-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .wac-mask, .wac-mask.is-closing, .wac-dialog { animation: none; }
+}

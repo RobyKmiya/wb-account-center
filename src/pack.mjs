@@ -33,7 +33,7 @@ function lockedFrom(stderr) {
   return [...out];
 }
 
-export async function packDir({ tar, cwd, dest, paths, excludes = [], timeout = 180000, onLog }) {
+export async function packDir({ tar, cwd, dest, paths, excludes = [], timeout = 180000, onLog, tolerant = false }) {
   const skip = new Set();
   let lastError = null;
 
@@ -56,9 +56,16 @@ export async function packDir({ tar, cwd, dest, paths, excludes = [], timeout = 
       const fresh = locked.filter((p) => !skip.has(p));
       const fatal = fresh.filter((p) => !SKIPPABLE.test(p));
 
-      if (fatal.length) {
+      if (fatal.length && !tolerant) {
         await fsp.rm(dest, { force: true }).catch(() => {});
         throw new Error(`打包失败：${fatal[0]} 被占用（应用退干净了吗？）`);
+      }
+      if (fatal.length && tolerant) {
+        // 宽容模式：应用必须保持运行时用。锁着的身份文件跳过并记账，
+        // 由调用方把 skipped 写进快照元数据 —— 不静默假装快照完整。
+        for (const p of fatal) skip.add(p);
+        onLog?.(`运行中捕获：${fatal.slice(0, 3).join(', ')}${fatal.length > 3 ? ' …' : ''} 被占用，已跳过`);
+        continue;
       }
       if (!fresh.length) {
         if (!skip.size) {

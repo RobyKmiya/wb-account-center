@@ -128,7 +128,11 @@
     $('btnLaunch').disabled = state.busy || a.running;
     $('btnQuit').disabled = state.busy || !a.running;
     $('btnCapture').disabled = state.busy;
-    $('btnCapture').title = a.running ? '需先完全退出 ' + a.name : '把当前登录状态存为一个账号';
+    $('btnCapture').title = a.running
+      ? (a.hotCapture
+          ? a.name + ' 正在运行也能捕获（被独占的 Cookies 会跳过）'
+          : '需先完全退出 ' + a.name)
+      : '把当前登录状态存为一个账号';
 
     var meta = $('appMeta');
     meta.textContent = '';
@@ -259,18 +263,96 @@
     });
   }
 
+  /* Electron 不支持 window.prompt（返回 null）：以前点「捕获」会静默 return，
+     界面上就是「点下去没反应、动作记录空白」。改成 WAC 自己的输入弹窗。 */
   function doCapture(app) {
-    var name = prompt('给当前 ' + app.name + ' 的登录状态起个名字\n（例如 158 / 备用号 / 工作号）');
-    if (name == null) return;
-    name = name.trim();
-    if (!name) return toast('名字不能为空', true);
-    if (/[\\/:*?"<>|]/.test(name)) return toast('名字里不能有 \\ / : * ? " < > |', true);
-
-    withBusy(function () {
-      return api('/api/apps/' + app.id + '/capture', { method: 'POST', body: JSON.stringify({ name: name }) }).then(function (r) {
-        showLogs(r.body.logs);
-        toast(r.body.ok ? '已捕获：' + name : (r.body.error || '捕获失败'), !r.body.ok);
+    var runningHot = app.running && app.hotCapture;
+    askText({
+      title: '给当前 ' + app.name + ' 的登录状态起个名字',
+      hint: runningHot
+        ? app.name + ' 正在运行 —— 会就地热捕获：Network/Cookies 这类被独占的文件跳过，账号凭据本身照常保存。'
+        : '例如 158 / 备用号 / 工作号',
+      okText: '捕获'
+    }).then(function (name) {
+      if (name == null) return;
+      name = String(name).trim();
+      if (!name) return toast('名字不能为空', true);
+      if (/[\\/:*?"<>|]/.test(name)) return toast('名字里不能有 \\ / : * ? " < > |', true);
+      withBusy(function () {
+        return api('/api/apps/' + app.id + '/capture', { method: 'POST', body: JSON.stringify({ name: name }) }).then(function (r) {
+          showLogs(r.body.logs);
+          if (!r.body.ok) return toast(r.body.error || '捕获失败', true);
+          var meta = r.body.meta || {};
+          var sk = meta.skipped || [];
+          toast(sk.length
+            ? '已捕获：' + name + '（跳过 ' + sk.length + ' 个被占用文件）'
+            : '已捕获：' + name, sk.length > 0);
+        });
       });
+    });
+  }
+
+  /* 自建输入弹窗：键盘在捕获阶段拦下，避免和全局快捷键（R 刷新 / C 捕获 / Esc 清空）打架 */
+  function askText(opts) {
+    return new Promise(function (resolve) {
+      var mask = document.createElement('div');
+      mask.className = 'wac-mask';
+      var box = document.createElement('div');
+      box.className = 'wac-dialog';
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+
+      var h = document.createElement('h3');
+      h.textContent = opts.title || '输入';
+      var input = document.createElement('input');
+      input.className = 'wac-dialog-input';
+      input.type = 'text';
+      input.maxLength = 40;
+      input.value = opts.value || '';
+      var acts = document.createElement('div');
+      acts.className = 'wac-dialog-actions';
+      var cancel = document.createElement('button');
+      cancel.className = 'w-btn';
+      cancel.textContent = '取消';
+      var ok = document.createElement('button');
+      ok.className = 'w-btn w-btn-primary';
+      ok.textContent = opts.okText || '确定';
+
+      box.appendChild(h);
+      if (opts.hint) {
+        var p = document.createElement('p');
+        p.className = 'wac-dialog-hint';
+        p.textContent = opts.hint;
+        box.appendChild(p);
+      }
+      box.appendChild(input);
+      acts.appendChild(cancel);
+      acts.appendChild(ok);
+      box.appendChild(acts);
+      mask.appendChild(box);
+      document.body.appendChild(mask);
+
+      var done = false;
+      function close(val) {
+        if (done) return;
+        done = true;
+        window.removeEventListener('keydown', onKey, true);
+        mask.classList.add('is-closing');
+        setTimeout(function () {
+          if (mask.parentNode) mask.parentNode.removeChild(mask);
+        }, 130);
+        resolve(val);
+      }
+      function onKey(e) {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); close(input.value); }
+        else if (e.key === 'Escape') { e.preventDefault(); close(null); }
+      }
+      window.addEventListener('keydown', onKey, true);
+      cancel.onclick = function () { close(null); };
+      ok.onclick = function () { close(input.value); };
+      mask.onclick = function (e) { if (e.target === mask) close(null); };
+      setTimeout(function () { input.focus(); input.select(); }, 30);
     });
   }
 

@@ -118,6 +118,12 @@ const DEFS = {
       'WebStorage/QuotaManager',
     ],
     excludes: [],
+    /**
+     * 运行中也能捕获：实测 Today 运行时 11 个身份路径里 10 个可读，
+     * 只有 Network/Cookies 与其 -journal 被 SQLite 独占；凭据本身（account-credentials.*）一直可读。
+     * 所以不再要求退出 Today —— 退出就会断掉正在进行的对话，这条路对它本来就走不通。
+     */
+    hotCapture: true,
     /** 身份怎么认：today = 凭据指针文件的指纹（只算 sha256，不读内容语义） */
     identity: { kind: 'fingerprint', file: 'account-credentials.head' },
     capabilities: { switch: true, checkin: false, credits: false },
@@ -128,7 +134,7 @@ const DEFS = {
 /** 允许被 config.json 覆盖的字段白名单，避免把奇怪的东西注进来 */
 const OVERRIDABLE = [
   'name', 'vendor', 'color', 'exe', 'dataDir', 'vaultDir',
-  'processes', 'extraFiles', 'snapPaths', 'excludes', 'note', 'enabled',
+  'processes', 'extraFiles', 'snapPaths', 'excludes', 'note', 'enabled', 'hotCapture',
 ];
 
 function build(def, override) {
